@@ -519,6 +519,7 @@ type Agent struct {
 type Tools struct {
 	Ls   ToolLs   `json:"ls,omitzero"`
 	Grep ToolGrep `json:"grep,omitzero"`
+	Eval ToolEval `json:"eval,omitzero"`
 }
 
 type ToolLs struct {
@@ -538,6 +539,15 @@ type ToolGrep struct {
 // GetTimeout returns the user-defined timeout or the default.
 func (t ToolGrep) GetTimeout() time.Duration {
 	return ptrValOr(t.Timeout, 5*time.Second)
+}
+
+type ToolEval struct {
+	MaxTimeout *time.Duration `json:"max_timeout_seconds,omitempty" jsonschema:"description=Hard ceiling for eval tool timeouts,default=300s,example=120"`
+}
+
+// GetMaxTimeout returns the user-defined max timeout or the default.
+func (t ToolEval) GetMaxTimeout() time.Duration {
+	return ptrValOr(t.MaxTimeout, 300*time.Second)
 }
 
 // HookConfig defines a user-configured shell command that fires on a hook
@@ -663,6 +673,7 @@ func allToolNames() []string {
 		"job_kill",
 		"download",
 		"edit",
+		"eval",
 		"multiedit",
 		"lsp_diagnostics",
 		"lsp_references",
