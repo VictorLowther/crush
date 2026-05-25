@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -20,29 +19,7 @@ const (
 	CompletedJobRetentionMinutes = 8 * 60
 )
 
-// syncBuffer is a thread-safe wrapper around bytes.Buffer.
-type syncBuffer struct {
-	buf bytes.Buffer
-	mu  sync.RWMutex
-}
 
-func (sb *syncBuffer) Write(p []byte) (n int, err error) {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-	return sb.buf.Write(p)
-}
-
-func (sb *syncBuffer) WriteString(s string) (n int, err error) {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-	return sb.buf.WriteString(s)
-}
-
-func (sb *syncBuffer) String() string {
-	sb.mu.RLock()
-	defer sb.mu.RUnlock()
-	return sb.buf.String()
-}
 
 // BackgroundShell represents a shell running in the background.
 type BackgroundShell struct {
@@ -53,7 +30,7 @@ type BackgroundShell struct {
 	WorkingDir  string
 	ctx         context.Context
 	cancel      context.CancelFunc
-	output      *syncBuffer
+	outputFile  string // path to the output log file ($CRUSH_TMPDIR/bash-out-$shell_id.log)
 	done        chan struct{}
 	exitErr     error
 	completedAt atomic.Int64 // Unix timestamp when job completed (0 if still running)
@@ -86,7 +63,8 @@ func GetBackgroundShellManager() *BackgroundShellManager {
 }
 
 // Start creates and starts a new background shell with the given command.
-// If tmpdir is non-empty, CRUSH_TMPDIR will be set in the shell environment.
+// If tmpdir is non-empty, CRUSH_TMPDIR will be set in the shell environment
+// and output will be written to $CRUSH_TMPDIR/bash-out-$shell_id.log.
 func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, tmpdir string, blockFuncs []BlockFunc, command string, description string) (*BackgroundShell, error) {
 	// Check job limit
 	if m.shells.Len() >= MaxBackgroundJobs {
@@ -95,10 +73,11 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, t
 
 	id := fmt.Sprintf("%03X", idCounter.Add(1))
 
-	var env []string
-	if tmpdir != "" {
-		env = append(os.Environ(), fmt.Sprintf("CRUSH_TMPDIR=%s", tmpdir))
+	if tmpdir == "" {
+		panic("tmpdir must be provided for background shell")
 	}
+
+	env := append(os.Environ(), fmt.Sprintf("CRUSH_TMPDIR=%s", tmpdir))
 
 	shell := NewShell(&Options{
 		WorkingDir: workingDir,
@@ -108,6 +87,19 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, t
 
 	shellCtx, cancel := context.WithCancel(ctx)
 
+	// Create the output file for capturing shell output.
+	if err := os.MkdirAll(tmpdir, 0o700); err != nil {
+		cancel()
+		return nil, fmt.Errorf("creating temp directory %s: %w", tmpdir, err)
+	}
+
+	outputFile := fmt.Sprintf("%s/bash-out-%s.log", tmpdir, id)
+	outFile, err := os.Create(outputFile)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("creating output file %s: %w", outputFile, err)
+	}
+
 	bgShell := &BackgroundShell{
 		ID:          id,
 		Command:     command,
@@ -116,7 +108,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, t
 		Shell:       shell,
 		ctx:         shellCtx,
 		cancel:      cancel,
-		output:      &syncBuffer{},
+		outputFile:  outputFile,
 		done:        make(chan struct{}),
 	}
 
@@ -124,8 +116,9 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, t
 
 	go func() {
 		defer close(bgShell.done)
+		defer outFile.Close()
 
-		err := shell.ExecStream(shellCtx, command, bgShell.output, bgShell.output)
+		err := shell.ExecStream(shellCtx, command, outFile, outFile)
 
 		bgShell.exitErr = err
 		bgShell.completedAt.Store(time.Now().Unix())
@@ -216,13 +209,22 @@ func (m *BackgroundShellManager) KillAll(ctx context.Context) {
 	wg.Wait()
 }
 
-// GetOutput returns the current output of a background shell.
+// GetOutput returns the current output of a background shell by reading from
+// the output file on disk.
 func (bs *BackgroundShell) GetOutput() (output string, done bool, err error) {
 	select {
 	case <-bs.done:
-		return bs.output.String(), true, bs.exitErr
+		data, readErr := os.ReadFile(bs.outputFile)
+		if readErr != nil {
+			return "", true, fmt.Errorf("reading output file: %w", readErr)
+		}
+		return string(data), true, bs.exitErr
 	default:
-		return bs.output.String(), false, nil
+		data, readErr := os.ReadFile(bs.outputFile)
+		if readErr != nil {
+			return "", false, fmt.Errorf("reading output file: %w", readErr)
+		}
+		return string(data), false, nil
 	}
 }
 

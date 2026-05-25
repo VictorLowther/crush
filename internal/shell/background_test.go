@@ -2,6 +2,8 @@ package shell
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -18,7 +20,7 @@ func TestBackgroundShellManager_Start(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	bgShell, err := manager.Start(ctx, workingDir, "", nil, "echo 'hello world'", "")
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "echo 'hello world'", "")
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -51,7 +53,7 @@ func TestBackgroundShellManager_Get(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	bgShell, err := manager.Start(ctx, workingDir, "", nil, "echo 'test'", "")
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "echo 'test'", "")
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -78,7 +80,7 @@ func TestBackgroundShellManager_Kill(t *testing.T) {
 	manager := newBackgroundShellManager()
 
 	// Start a long-running command
-	bgShell, err := manager.Start(ctx, workingDir, "", nil, "sleep 10", "")
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "sleep 10", "")
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -119,7 +121,7 @@ func TestBackgroundShell_IsDone(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	bgShell, err := manager.Start(ctx, workingDir, "", nil, "echo 'quick'", "")
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "echo 'quick'", "")
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -142,7 +144,7 @@ func TestBackgroundShell_WithBlockFuncs(t *testing.T) {
 		CommandsBlocker([]string{"curl", "wget"}),
 	}
 
-	bgShell, err := manager.Start(ctx, workingDir, "", blockFuncs, "curl example.com", "")
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, blockFuncs, "curl example.com", "")
 	if err != nil {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
@@ -176,12 +178,12 @@ func TestBackgroundShellManager_List(t *testing.T) {
 	manager := newBackgroundShellManager()
 
 	// Start two shells
-	bgShell1, err := manager.Start(ctx, workingDir, "", nil, "sleep 1", "")
+	bgShell1, err := manager.Start(ctx, workingDir, workingDir, nil, "sleep 1", "")
 	if err != nil {
 		t.Fatalf("failed to start first background shell: %v", err)
 	}
 
-	bgShell2, err := manager.Start(ctx, workingDir, "", nil, "sleep 1", "")
+	bgShell2, err := manager.Start(ctx, workingDir, workingDir, nil, "sleep 1", "")
 	if err != nil {
 		t.Fatalf("failed to start second background shell: %v", err)
 	}
@@ -220,17 +222,17 @@ func TestBackgroundShellManager_KillAll(t *testing.T) {
 	manager := newBackgroundShellManager()
 
 	// Start multiple long-running shells
-	shell1, err := manager.Start(ctx, workingDir, "", nil, "sleep 10", "")
+	shell1, err := manager.Start(ctx, workingDir, workingDir, nil, "sleep 10", "")
 	if err != nil {
 		t.Fatalf("failed to start shell 1: %v", err)
 	}
 
-	shell2, err := manager.Start(ctx, workingDir, "", nil, "sleep 10", "")
+	shell2, err := manager.Start(ctx, workingDir, workingDir, nil, "sleep 10", "")
 	if err != nil {
 		t.Fatalf("failed to start shell 2: %v", err)
 	}
 
-	shell3, err := manager.Start(ctx, workingDir, "", nil, "sleep 10", "")
+	shell3, err := manager.Start(ctx, workingDir, workingDir, nil, "sleep 10", "")
 	if err != nil {
 		t.Fatalf("failed to start shell 3: %v", err)
 	}
@@ -283,7 +285,7 @@ func TestBackgroundShellManager_KillAll_Timeout(t *testing.T) {
 	manager := newBackgroundShellManager()
 
 	// Start a shell that traps signals and ignores cancellation.
-	_, err := manager.Start(t.Context(), workingDir, "", nil, "trap '' TERM INT; sleep 60", "")
+	_, err := manager.Start(t.Context(), workingDir, workingDir, nil, "trap '' TERM INT; sleep 60", "")
 	require.NoError(t, err)
 
 	// Short timeout to test the timeout path.
@@ -338,7 +340,7 @@ func TestBackgroundShell_StdoutStderrInterleaved(t *testing.T) {
 	// Each line should appear in order: 1a(stdout), 1b(stderr), 2a(stdout), ...
 	command := `echo "1a_stdout"; echo "1b_stderr" >&2; echo "2a_stdout"; echo "2b_stderr" >&2; echo "3a_stdout"; echo "3b_stderr" >&2`
 
-	bgShell, err := manager.Start(ctx, workingDir, "", nil, command, "")
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, command, "")
 	require.NoError(t, err)
 
 	bgShell.Wait()
@@ -373,7 +375,7 @@ func TestBackgroundShell_OnlyStderr(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	bgShell, err := manager.Start(ctx, workingDir, "", nil, "echo 'error only' >&2", "")
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "echo 'error only' >&2", "")
 	require.NoError(t, err)
 
 	bgShell.Wait()
@@ -393,7 +395,7 @@ func TestBackgroundShell_OnlyStdout(t *testing.T) {
 	workingDir := t.TempDir()
 	manager := newBackgroundShellManager()
 
-	bgShell, err := manager.Start(ctx, workingDir, "", nil, "echo 'output only'", "")
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "echo 'output only'", "")
 	require.NoError(t, err)
 
 	bgShell.Wait()
@@ -402,4 +404,59 @@ func TestBackgroundShell_OnlyStdout(t *testing.T) {
 	require.True(t, done)
 	require.NoError(t, execErr)
 	require.Contains(t, output, "output only")
+}
+
+// TestBackgroundShell_CreateTempDir verifies that Start() creates the tmpdir
+// via MkdirAll when it does not yet exist, rather than failing on os.Create.
+func TestBackgroundShell_CreateTempDir(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	// Pass a path that doesn't exist yet (subdirectory of temp dir)
+	tmpdir := fmt.Sprintf("%s/session-nonexistent", workingDir)
+	manager := newBackgroundShellManager()
+
+	bgShell, err := manager.Start(ctx, workingDir, tmpdir, nil, "echo 'created dir'", "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	// Verify the tmpdir was created
+	info, err := os.Stat(tmpdir)
+	require.NoError(t, err, "tmpdir should have been created")
+	require.True(t, info.IsDir())
+
+	// Verify output
+	output, done, execErr := bgShell.GetOutput()
+	require.True(t, done)
+	require.NoError(t, execErr)
+	require.Contains(t, output, "created dir")
+}
+
+// TestBackgroundShell_OutputToFile verifies that shell output is written to
+// $tmpdir/bash-out-$shell_id.log and can be read back from disk.
+func TestBackgroundShell_OutputToFile(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "echo 'file output test'", "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	// Verify GetOutput returns the expected content
+	output, done, execErr := bgShell.GetOutput()
+	require.True(t, done)
+	require.NoError(t, execErr)
+	require.Contains(t, output, "file output test")
+
+	// Verify the output file exists and contains the expected content
+	expectedPath := fmt.Sprintf("%s/bash-out-%s.log", workingDir, bgShell.ID)
+	data, err := os.ReadFile(expectedPath)
+	require.NoError(t, err, "output file should exist at %s", expectedPath)
+	require.Contains(t, string(data), "file output test")
 }
