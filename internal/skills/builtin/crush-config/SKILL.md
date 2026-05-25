@@ -27,7 +27,7 @@ Crush uses JSON configuration files with the following priority (highest to lowe
 }
 ```
 
-The `$schema` property enables IDE autocomplete but is optional.
+The `$schema` property enables IDE autocomplete but is optional. When planning writes to `crush.json`, use the `config_schema` tool to get the authoritative JSON Schema for all valid configuration options, types, and constraints.
 
 ## Shell Expansion
 

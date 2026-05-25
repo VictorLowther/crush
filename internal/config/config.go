@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -600,6 +601,18 @@ type Config struct {
 	Agents map[string]Agent `json:"-"`
 }
 
+// GenerateConfigSchema returns the JSON schema for crush.json as pretty-printed
+// JSON. It delegates to invopop/jsonschema via the same code path as the
+// hidden `crush schema` CLI command.
+func GenerateConfigSchema() []byte {
+	reflector := new(jsonschema.Reflector)
+	bts, err := json.MarshalIndent(reflector.Reflect(&Config{}), "", "  ")
+	if err != nil {
+		panic("failed to marshal config schema: " + err.Error())
+	}
+	return bts
+}
+
 func (c *Config) EnabledProviders() []ProviderConfig {
 	var enabled []ProviderConfig
 	for p := range c.Providers.Seq() {
@@ -667,6 +680,7 @@ func allToolNames() []string {
 	return []string{
 		"agent",
 		"bash",
+		"config_schema",
 		"crush_info",
 		"crush_logs",
 		"job_output",
