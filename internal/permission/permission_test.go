@@ -1,11 +1,14 @@
 package permission
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -342,6 +345,113 @@ func TestPermissionService_SequentialProperties(t *testing.T) {
 		result, err := service.Request(t.Context(), secondReq)
 		require.NoError(t, err)
 		assert.True(t, result, "Repeated request should be auto-approved due to persistent permission")
+	})
+}
+
+func TestPermissionService_SessionTempDirBypass(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+
+	sessionID := "test-sess-abc123"
+	sessTempDir := session.GetSessionTempDir(sessionID)
+	require.NoError(t, os.MkdirAll(sessTempDir, 0o700))
+
+	filePath := filepath.Join(sessTempDir, "artifact.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("hello"), 0o644))
+
+	t.Run("files in session temp dir bypass permission checks", func(t *testing.T) {
+		service := NewPermissionService("/tmp", false, []string{})
+		notifications := service.SubscribeNotifications(t.Context())
+
+		granted, err := service.Request(t.Context(), CreatePermissionRequest{
+			SessionID:  sessionID,
+			ToolCallID: "call-1",
+			ToolName:   "view",
+			Action:     "read",
+			Path:       filePath,
+		})
+		require.NoError(t, err)
+		assert.True(t, granted)
+
+		event := <-notifications
+		assert.Equal(t, "call-1", event.Payload.ToolCallID)
+		assert.True(t, event.Payload.Granted)
+	})
+
+	t.Run("subdirectories of session temp dir are also bypassed", func(t *testing.T) {
+		subDir := filepath.Join(sessTempDir, "fetch")
+		require.NoError(t, os.MkdirAll(subDir, 0o700))
+		subFile := filepath.Join(subDir, "page.md")
+		require.NoError(t, os.WriteFile(subFile, []byte("content"), 0o644))
+
+		service := NewPermissionService("/tmp", false, []string{})
+		notifications := service.SubscribeNotifications(t.Context())
+
+		granted, err := service.Request(t.Context(), CreatePermissionRequest{
+			SessionID:  sessionID,
+			ToolCallID: "call-2",
+			ToolName:   "write",
+			Action:     "write",
+			Path:       subFile,
+		})
+		require.NoError(t, err)
+		assert.True(t, granted)
+
+		event := <-notifications
+		assert.True(t, event.Payload.Granted)
+	})
+
+	t.Run("files outside session temp dir still require permission", func(t *testing.T) {
+		outsideFile := filepath.Join(tempDir, "outside.txt")
+		require.NoError(t, os.WriteFile(outsideFile, []byte("data"), 0o644))
+
+		service := NewPermissionService("/tmp", false, []string{})
+		events := service.Subscribe(t.Context())
+
+		var granted bool
+		var err error
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			granted, err = service.Request(t.Context(), CreatePermissionRequest{
+				SessionID:  sessionID,
+				ToolCallID: "call-3",
+				ToolName:   "view",
+				Action:     "read",
+				Path:       outsideFile,
+			})
+		})
+
+		event := <-events
+		service.Deny(event.Payload)
+		wg.Wait()
+
+		require.NoError(t, err)
+		assert.False(t, granted, "outside file should not bypass permission check")
+	})
+
+	t.Run("different session ID does not match temp dir", func(t *testing.T) {
+		service := NewPermissionService("/tmp", false, []string{})
+		events := service.Subscribe(t.Context())
+
+		var granted bool
+		var err error
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			granted, err = service.Request(t.Context(), CreatePermissionRequest{
+				SessionID:  "different-session",
+				ToolCallID: "call-4",
+				ToolName:   "view",
+				Action:     "read",
+				Path:       filePath,
+			})
+		})
+
+		event := <-events
+		service.Deny(event.Payload)
+		wg.Wait()
+
+		require.NoError(t, err)
+		assert.False(t, granted, "different session should not match temp dir")
 	})
 }
 

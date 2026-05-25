@@ -1,5 +1,8 @@
 Execute shell commands; long-running commands automatically move to background and return a shell ID.
 
+The per-session temp directory is available as `$CRUSH_TMPDIR`. Files and artifacts
+written there are auto-permitted and survive across tool calls within the same session.
+
 <cross_platform>
 Uses mvdan/sh interpreter (Bash-compatible on all platforms including Windows).
 Use forward slashes for paths: "ls C:/foo/bar" not "ls C:\foo\bar".

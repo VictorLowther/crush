@@ -58,6 +58,23 @@ func EnsureSessionTempDir(sessionID string) (string, error) {
 	return dir, nil
 }
 
+func IsSessionTempPath(sessionID, path string) bool {
+	sessDir := GetSessionTempDir(sessionID)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(sessDir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil {
+		return false
+	}
+	return !strings.HasPrefix(rel, "..")
+}
+
 func DeleteSessionTempDir(sessionID string) error {
 	dir := GetSessionTempDir(sessionID)
 	if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
