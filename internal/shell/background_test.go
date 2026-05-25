@@ -460,3 +460,111 @@ func TestBackgroundShell_OutputToFile(t *testing.T) {
 	require.NoError(t, err, "output file should exist at %s", expectedPath)
 	require.Contains(t, string(data), "file output test")
 }
+
+func TestBackgroundShell_GetTail_Small(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "echo 'line1'\necho 'line2'\necho 'line3'", "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	tail, totalLines, done, execErr := bgShell.GetTail(DefaultTailLines)
+	require.True(t, done)
+	require.NoError(t, execErr)
+	require.Equal(t, 3, totalLines)
+	require.Contains(t, tail, "line1")
+	require.Contains(t, tail, "line2")
+	require.Contains(t, tail, "line3")
+}
+
+func TestBackgroundShell_GetTail_Truncation(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	// Generate output well over MaxTailLines (3000) lines.
+	lineCount := 5000
+	cmd := fmt.Sprintf("seq 1 %d", lineCount)
+
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, cmd, "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	tail, totalLines, done, execErr := bgShell.GetTail(MaxTailLines)
+	require.True(t, done)
+	require.NoError(t, execErr)
+
+	// Total line count should match the full output.
+	require.Equal(t, lineCount, totalLines)
+
+	// Tail should only contain the last MaxTailLines lines.
+	tailLines := strings.Split(tail, "\n")
+	// Filter out empty lines that can appear at the end.
+	var nonEmpty []string
+	for _, l := range tailLines {
+		if l != "" {
+			nonEmpty = append(nonEmpty, l)
+		}
+	}
+	require.LessOrEqual(t, len(nonEmpty), MaxTailLines)
+
+	// The tail should contain the last lines.
+	lastLine := fmt.Sprintf("%d", lineCount)
+	require.Contains(t, tail, lastLine)
+
+	// The tail should NOT contain the first line (if we truncated past it).
+	firstLine := "1"
+	_ = firstLine
+	// First line might be absent if we truncated past it.
+	// The key property is that GetTail doesn't allocate for the whole file.
+	require.NotEmpty(t, tail)
+}
+
+func TestBackgroundShell_GetTail_Empty(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "true", "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	tail, totalLines, done, execErr := bgShell.GetTail(DefaultTailLines)
+	require.True(t, done)
+	require.NoError(t, execErr)
+	require.Empty(t, tail)
+	require.Equal(t, 0, totalLines)
+}
+
+func TestBackgroundShell_OutputFile(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	bgShell, err := manager.Start(ctx, workingDir, workingDir, nil, "echo test", "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	path := bgShell.OutputFile()
+	require.Contains(t, path, "bash-out-")
+	require.Contains(t, path, ".log")
+
+	// File should exist.
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "test")
+}

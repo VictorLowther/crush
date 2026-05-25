@@ -14,9 +14,17 @@ Common shell builtins and core utils available on Windows.
 2. Security Check: Banned commands ({{ .BannedCommands }}) return error - explain to user. Safe read-only commands execute without prompts
 3. Command Execution: Execute with proper quoting, capture output
 4. Auto-Background: Commands exceeding 1 minute (default, configurable via `auto_background_after`) automatically move to background and return shell ID
-5. Output Processing: Truncate if exceeds {{ .MaxOutputLength }} characters
+5. Output Processing: Keep last 100 lines by default (max {{ .MaxOutputBytes }} bytes). When truncated, a shell ID is returned so you can use job_output to retrieve more, and a notice with the full output file path is appended for grep or view
 6. Return Result: Include errors, metadata with <cwd></cwd> tags
 </execution_steps>
+
+<output_truncation>
+- Bash output defaults to the last 100 lines; use `job_output` with a higher `lines` param to retrieve more (max 3000)
+- A notice at the end of the response provides the full output file path
+- Use `grep` (or `rg`) to search the full output file for errors, warnings, or specific patterns
+- Use `view` with `offset` and `limit` to read specific sections of the output file
+- The full output file is always available at the path shown in the notice, even when output is not truncated
+</output_truncation>
 
 <usage_notes>
 - Command required, working_dir optional (defaults to current directory)

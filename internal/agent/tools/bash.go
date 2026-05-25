@@ -44,13 +44,14 @@ type BashResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 	Background       bool   `json:"background,omitempty"`
 	ShellID          string `json:"shell_id,omitempty"`
+	OutputFile       string `json:"output_file,omitempty"`
 }
 
 const (
 	BashToolName = "bash"
 
-	DefaultAutoBackgroundAfter = 60 // Commands taking longer automatically become background jobs
-	MaxOutputLength            = 30000
+	DefaultAutoBackgroundAfter = 60    // Commands taking longer automatically become background jobs
+	MaxOutputBytes             = 30000 // secondary cap for tail-only truncation
 	BashNoOutput               = "no output"
 )
 
@@ -63,11 +64,11 @@ var bashDescriptionTpl = template.Must(
 )
 
 type bashDescriptionData struct {
-	BannedCommands  string
-	MaxOutputLength int
-	Attribution     config.Attribution
-	ModelID         string
-	RgAvailable     bool
+	BannedCommands string
+	MaxOutputBytes int
+	Attribution    config.Attribution
+	ModelID        string
+	RgAvailable    bool
 }
 
 var bannedCommands = []string{
@@ -147,11 +148,11 @@ func bashDescription(attribution *config.Attribution, modelID string) string {
 	bannedCommandsStr := strings.Join(bannedCommands, ", ")
 	var out bytes.Buffer
 	if err := bashDescriptionTpl.Execute(&out, bashDescriptionData{
-		BannedCommands:  bannedCommandsStr,
-		MaxOutputLength: MaxOutputLength,
-		Attribution:     *attribution,
-		ModelID:         modelID,
-		RgAvailable:     getRg() != "",
+		BannedCommands: bannedCommandsStr,
+		MaxOutputBytes: MaxOutputBytes,
+		Attribution:    *attribution,
+		ModelID:        modelID,
+		RgAvailable:    getRg() != "",
 	}); err != nil {
 		// this should never happen.
 		panic("failed to execute bash description template: " + err.Error())
@@ -255,13 +256,17 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 
 				// Wait a short time to detect fast failures (blocked commands, syntax errors, etc.)
 				time.Sleep(1 * time.Second)
-				output, done, execErr := bgShell.GetOutput()
+				tail, totalLines, done, execErr := bgShell.GetTail(shell.DefaultTailLines)
 
 				if done {
 					// Command failed or completed very quickly
-					bgManager.Remove(bgShell.ID)
+					output := formatOutput(tail, execErr, bgShell.OutputFile(), totalLines, shell.DefaultTailLines, bgShell.ID)
 
-					output = formatOutput(output, execErr)
+					// If output was truncated, keep the shell in the manager so job_output can read more.
+					wasTruncated := totalLines > shell.DefaultTailLines || len(tail) > MaxOutputBytes
+					if !wasTruncated {
+						bgManager.Remove(bgShell.ID)
+					}
 
 					metadata := BashResponseMetadata{
 						StartTime:        startTime.UnixMilli(),
@@ -270,6 +275,10 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 						Description:      params.Description,
 						Background:       params.RunInBackground,
 						WorkingDirectory: bgShell.WorkingDir,
+						OutputFile:       bgShell.OutputFile(),
+					}
+					if wasTruncated {
+						metadata.ShellID = bgShell.ID
 					}
 					if output == "" {
 						return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
@@ -310,7 +319,8 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 			autoBackgroundThreshold := time.Duration(autoBackgroundAfter) * time.Second
 			timeout := time.After(autoBackgroundThreshold)
 
-			var output string
+			var tail string
+			var totalLines int
 			var done bool
 			var execErr error
 
@@ -318,12 +328,12 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 			for {
 				select {
 				case <-ticker.C:
-					output, done, execErr = bgShell.GetOutput()
+					tail, totalLines, done, execErr = bgShell.GetTail(shell.DefaultTailLines)
 					if done {
 						break waitLoop
 					}
 				case <-timeout:
-					output, done, execErr = bgShell.GetOutput()
+					tail, totalLines, done, execErr = bgShell.GetTail(shell.DefaultTailLines)
 					break waitLoop
 				case <-ctx.Done():
 					// Incoming context was cancelled before we moved to background
@@ -335,11 +345,15 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 
 			if done {
 				// Command completed within threshold - return synchronously
-				// Remove from background manager since we're returning directly
-				// Don't call Kill() as it cancels the context and corrupts the exit code
-				bgManager.Remove(bgShell.ID)
+				output := formatOutput(tail, execErr, bgShell.OutputFile(), totalLines, shell.DefaultTailLines, bgShell.ID)
 
-				output = formatOutput(output, execErr)
+				// If output was truncated, keep the shell in the manager so job_output can read more.
+				wasTruncated := totalLines > shell.DefaultTailLines || len(tail) > MaxOutputBytes
+				if !wasTruncated {
+					// Remove from background manager since we're returning directly
+					// Don't call Kill() as it cancels the context and corrupts the exit code
+					bgManager.Remove(bgShell.ID)
+				}
 
 				metadata := BashResponseMetadata{
 					StartTime:        startTime.UnixMilli(),
@@ -348,6 +362,10 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 					Description:      params.Description,
 					Background:       params.RunInBackground,
 					WorkingDirectory: bgShell.WorkingDir,
+					OutputFile:       bgShell.OutputFile(),
+				}
+				if wasTruncated {
+					metadata.ShellID = bgShell.ID
 				}
 				if output == "" {
 					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
@@ -372,12 +390,14 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 }
 
 // formatOutput formats the output of a completed command, adding error
-// information and truncating if necessary.
-func formatOutput(output string, execErr error) string {
-	output = TruncateOutput(output)
+// information and truncating to tail-only if necessary. When output is
+// truncated, a notice with the full output file path and shell ID is appended
+// so the LLM can use job_output, grep, or view to read more.
+func formatOutput(output string, execErr error, outputFile string, totalLines int, lines int, shellID string) string {
+	output, notice := truncateToTail(output, outputFile, totalLines, lines, shellID)
 
 	if execErr == nil {
-		return output
+		return output + notice
 	}
 
 	interrupted := shell.IsInterrupt(execErr)
@@ -395,27 +415,52 @@ func formatOutput(output string, execErr error) string {
 	}
 	output += errorMessage
 
-	return output
+	return output + notice
 }
 
-func TruncateOutput(content string) string {
-	if len(content) <= MaxOutputLength {
-		return content
+// truncateToTail truncates content to the last N lines (or MaxOutputBytes
+// bytes), whichever is reached first. The lines parameter defaults to
+// shell.DefaultTailLines when <= 0 and is capped at shell.MaxTailLines.
+// If shellID is non-empty it is included in the truncation notice so the LLM
+// can use job_output to retrieve more. Returns the truncated text and a notice
+// (empty if no truncation was needed).
+func truncateToTail(content string, outputFile string, totalLines int, lines int, shellID string) (string, string) {
+	if lines <= 0 {
+		lines = shell.DefaultTailLines
+	}
+	if lines > shell.MaxTailLines {
+		lines = shell.MaxTailLines
 	}
 
-	halfLength := MaxOutputLength / 2
-	start := content[:halfLength]
-	end := content[len(content)-halfLength:]
+	contentLines := strings.Count(content, "\n") + 1
 
-	truncatedLinesCount := countLines(content[halfLength : len(content)-halfLength])
-	return fmt.Sprintf("%s\n\n... [%d lines truncated] ...\n\n%s", start, truncatedLinesCount, end)
-}
-
-func countLines(s string) int {
-	if s == "" {
-		return 0
+	if contentLines <= lines && len(content) <= MaxOutputBytes && totalLines <= lines {
+		return content, ""
 	}
-	return len(strings.Split(s, "\n"))
+
+	// Keep only the last N lines.
+	split := strings.Split(content, "\n")
+	contentLines = len(split)
+	startIdx := max(contentLines-lines, 0)
+
+	truncated := strings.Join(split[startIdx:], "\n")
+
+	// If still over byte budget, trim head further (one line at a time).
+	for len(truncated) > MaxOutputBytes && startIdx < contentLines-1 {
+		startIdx++
+		truncated = strings.Join(split[startIdx:], "\n")
+	}
+
+	displayedLines := len(strings.Split(truncated, "\n"))
+	endLine := totalLines
+	startLine := max(endLine-displayedLines+1, 1)
+	notice := fmt.Sprintf("\n\n[Showing lines %d-%d of %d. Full output: %s]", startLine, endLine, totalLines, outputFile)
+	if shellID != "" {
+		notice += fmt.Sprintf("\nBackground shell ID: %s", shellID)
+	}
+	notice += "\nUse job_output with a higher lines param to retrieve more, grep to search, or view to read specific sections."
+
+	return truncated, notice
 }
 
 func normalizeWorkingDir(path string) string {

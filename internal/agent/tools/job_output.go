@@ -20,6 +20,7 @@ var jobOutputDescription string
 type JobOutputParams struct {
 	ShellID string `json:"shell_id" description:"The ID of the background shell to retrieve output from"`
 	Wait    bool   `json:"wait" description:"If true, block until the background shell completes before returning output"`
+	Lines   int    `json:"lines" description:"Number of trailing lines to return (default 100, max 3000)"`
 }
 
 type JobOutputResponseMetadata struct {
@@ -49,11 +50,11 @@ func NewJobOutputTool() fantasy.AgentTool {
 				bgShell.WaitContext(ctx)
 			}
 
-			output, done, err := bgShell.GetOutput()
+			tail, totalLines, done, err := bgShell.GetTail(params.Lines)
 
 			var outputParts []string
-			if output != "" {
-				outputParts = append(outputParts, output)
+			if tail != "" {
+				outputParts = append(outputParts, tail)
 			}
 
 			status := "running"
@@ -67,8 +68,8 @@ func NewJobOutputTool() fantasy.AgentTool {
 				}
 			}
 
-			output = strings.Join(outputParts, "\n")
-			output = TruncateOutput(output)
+			output := strings.Join(outputParts, "\n")
+			output, notice := truncateToTail(output, bgShell.OutputFile(), totalLines, params.Lines, bgShell.ID)
 
 			metadata := JobOutputResponseMetadata{
 				ShellID:          params.ShellID,
@@ -82,7 +83,7 @@ func NewJobOutputTool() fantasy.AgentTool {
 				output = BashNoOutput
 			}
 
-			result := fmt.Sprintf("Status: %s\n\n%s", status, output)
+			result := fmt.Sprintf("Status: %s\n\n%s%s", status, output, notice)
 			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(result), metadata), nil
 		},
 	)

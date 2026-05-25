@@ -1,10 +1,13 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,13 +16,20 @@ import (
 )
 
 const (
-	// MaxBackgroundJobs is the maximum number of concurrent background jobs allowed
+	// MaxBackgroundJobs is the maximum number of concurrent background jobs allowed.
 	MaxBackgroundJobs = 50
-	// CompletedJobRetentionMinutes is how long to keep completed jobs before auto-cleanup (8 hours)
+	// CompletedJobRetentionMinutes is how long to keep completed jobs before auto-cleanup (8 hours).
 	CompletedJobRetentionMinutes = 8 * 60
+
+	// tailChunkSize is the size of each chunk read backward from the output file.
+	tailChunkSize = 8192
+	// tailMaxLineSize caps individual lines; larger ones are silently skipped.
+	tailMaxLineSize = 1024 * 1024
+	// MaxTailLines is the hard cap on lines returned by GetTail.
+	MaxTailLines = 3000
+	// DefaultTailLines is the default number of lines returned by GetTail and truncateToTail.
+	DefaultTailLines = 100
 )
-
-
 
 // BackgroundShell represents a shell running in the background.
 type BackgroundShell struct {
@@ -209,8 +219,110 @@ func (m *BackgroundShellManager) KillAll(ctx context.Context) {
 	wg.Wait()
 }
 
+// OutputFile returns the path to the shell's output log file.
+func (bs *BackgroundShell) OutputFile() string { return bs.outputFile }
+
+// GetTail reads the last N lines from the output file without loading the
+// entire file into memory. The lines parameter is capped at MaxTailLines.
+// Returns the tail text, total line count, done status, and exit error.
+func (bs *BackgroundShell) GetTail(lines int) (tail string, totalLines int, done bool, execErr error) {
+	if lines <= 0 {
+		lines = DefaultTailLines
+	}
+	if lines > MaxTailLines {
+		lines = MaxTailLines
+	}
+
+	select {
+	case <-bs.done:
+		done = true
+	default:
+		done = false
+	}
+
+	file, err := os.Open(bs.outputFile)
+	if err != nil {
+		return "", 0, done, fmt.Errorf("opening output file: %w", err)
+	}
+	defer file.Close()
+
+	stat, err := file.Stat()
+	if err != nil {
+		return "", 0, done, fmt.Errorf("stating output file: %w", err)
+	}
+	if stat.Size() == 0 {
+		return "", 0, done, bs.exitErr
+	}
+
+	// Seek backward in chunks, collecting lines and counting total.
+	var collected []string
+	pos := stat.Size()
+	var remainder []byte
+
+	for pos > 0 {
+		chunkStart := max(pos-tailChunkSize, 0)
+		chunkLen := int(pos - chunkStart)
+		if chunkLen == 0 {
+			break
+		}
+
+		if _, err := file.Seek(chunkStart, 0); err != nil {
+			return "", 0, done, fmt.Errorf("seeking output file: %w", err)
+		}
+
+		chunk := make([]byte, chunkLen)
+		if _, err := io.ReadFull(file, chunk); err != nil {
+			return "", 0, done, fmt.Errorf("reading output file: %w", err)
+		}
+
+		// Count newlines in this chunk for the total line tally.
+		totalLines += bytes.Count(chunk, []byte("\n"))
+
+		// Only collect tail lines if we still need them.
+		if len(collected) < lines {
+			data := append(chunk, remainder...)
+			parts := bytes.Split(data, []byte("\n"))
+
+			// Handle incomplete last line (remainder for next earlier chunk).
+			if len(data) > 0 && data[len(data)-1] != '\n' {
+				remainder = parts[len(parts)-1]
+				parts = parts[:len(parts)-1]
+			} else {
+				remainder = nil
+			}
+
+			// Collect lines from end to start.
+			for i := len(parts) - 1; i >= 0 && len(collected) < lines; i-- {
+				if len(parts[i]) <= tailMaxLineSize {
+					collected = append(collected, string(parts[i]))
+				}
+			}
+		}
+
+		pos = chunkStart
+	}
+
+	// Check if the file ends with a newline. If not, there's an unterminated last line.
+	if stat.Size() > 0 {
+		if _, err := file.Seek(-1, io.SeekEnd); err == nil {
+			buf := make([]byte, 1)
+			if _, err := file.Read(buf); err == nil && buf[0] != '\n' {
+				totalLines++
+			}
+		}
+	}
+
+	// Reverse: we collected lines end-to-start, need start-to-end order.
+	for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
+		collected[i], collected[j] = collected[j], collected[i]
+	}
+
+	tail = strings.Join(collected, "\n")
+	return tail, totalLines, done, bs.exitErr
+}
+
 // GetOutput returns the current output of a background shell by reading from
-// the output file on disk.
+// the output file on disk. Deprecated: use GetTail instead for large files.
 func (bs *BackgroundShell) GetOutput() (output string, done bool, err error) {
 	select {
 	case <-bs.done:
