@@ -30,7 +30,7 @@ func TestBackgroundShellManager_Start(t *testing.T) {
 	// Wait for the command to complete
 	bgShell.Wait()
 
-	stdout, stderr, done, err := bgShell.GetOutput()
+	stdout, done, err := bgShell.GetOutput()
 	if !done {
 		t.Error("expected shell to be done")
 	}
@@ -41,10 +41,6 @@ func TestBackgroundShellManager_Start(t *testing.T) {
 
 	if !strings.Contains(stdout, "hello world") {
 		t.Errorf("expected stdout to contain 'hello world', got: %s", stdout)
-	}
-
-	if stderr != "" {
-		t.Errorf("expected empty stderr, got: %s", stderr)
 	}
 }
 
@@ -154,15 +150,14 @@ func TestBackgroundShell_WithBlockFuncs(t *testing.T) {
 	// Wait for the command to complete
 	bgShell.Wait()
 
-	stdout, stderr, done, execErr := bgShell.GetOutput()
+	output, done, execErr := bgShell.GetOutput()
 	if !done {
 		t.Error("expected shell to be done")
 	}
 
 	// The command should have been blocked
-	output := stdout + stderr
 	if !strings.Contains(output, "not allowed") && execErr == nil {
-		t.Errorf("expected command to be blocked, got stdout: %s, stderr: %s, err: %v", stdout, stderr, execErr)
+		t.Errorf("expected command to be blocked, got output: %s, err: %v", output, execErr)
 	}
 
 	// Clean up
@@ -327,4 +322,84 @@ func TestBackgroundShell_WaitContext_Canceled(t *testing.T) {
 	cancel()
 
 	require.False(t, bgShell.WaitContext(ctx))
+}
+
+// TestBackgroundShell_StdoutStderrInterleaved verifies that stdout and stderr
+// are properly interleaved in the single output buffer, preserving the order
+// in which they were written.
+func TestBackgroundShell_StdoutStderrInterleaved(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	// This command alternates stdout and stderr writes to verify interleaving.
+	// Each line should appear in order: 1a(stdout), 1b(stderr), 2a(stdout), ...
+	command := `echo "1a_stdout"; echo "1b_stderr" >&2; echo "2a_stdout"; echo "2b_stderr" >&2; echo "3a_stdout"; echo "3b_stderr" >&2`
+
+	bgShell, err := manager.Start(ctx, workingDir, nil, command, "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	output, done, execErr := bgShell.GetOutput()
+	require.True(t, done)
+	require.NoError(t, execErr)
+
+	// Both stdout and stderr messages should be present in the combined output
+	require.Contains(t, output, "1a_stdout")
+	require.Contains(t, output, "1b_stderr")
+	require.Contains(t, output, "2a_stdout")
+	require.Contains(t, output, "2b_stderr")
+	require.Contains(t, output, "3a_stdout")
+	require.Contains(t, output, "3b_stderr")
+
+	// Verify the interleaved order: stdout and stderr should appear in sequence
+	stdoutIdx := strings.Index(output, "1a_stdout")
+	stderrIdx := strings.Index(output, "1b_stderr")
+	require.Greater(t, stderrIdx, stdoutIdx, "stderr 1b should appear after stdout 1a")
+
+	stdoutIdx2 := strings.Index(output, "2a_stdout")
+	require.Greater(t, stdoutIdx2, stderrIdx, "stdout 2a should appear after stderr 1b")
+}
+
+// TestBackgroundShell_OnlyStderr verifies that commands producing only stderr
+// output still capture it correctly in the combined buffer.
+func TestBackgroundShell_OnlyStderr(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	bgShell, err := manager.Start(ctx, workingDir, nil, "echo 'error only' >&2", "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	output, done, execErr := bgShell.GetOutput()
+	require.True(t, done)
+	require.NoError(t, execErr)
+	require.Contains(t, output, "error only")
+}
+
+// TestBackgroundShell_OnlyStdout verifies that commands producing only stdout
+// still work correctly with the combined buffer.
+func TestBackgroundShell_OnlyStdout(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	bgShell, err := manager.Start(ctx, workingDir, nil, "echo 'output only'", "")
+	require.NoError(t, err)
+
+	bgShell.Wait()
+
+	output, done, execErr := bgShell.GetOutput()
+	require.True(t, done)
+	require.NoError(t, execErr)
+	require.Contains(t, output, "output only")
 }

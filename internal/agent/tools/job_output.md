@@ -1,1 +1,1 @@
-Get stdout/stderr from a background shell by ID; set wait=true to block until completion.
+uGet output from a background shell by ID; set wait=true to block until completion. Stdout and stderr are interleaved in a single stream.

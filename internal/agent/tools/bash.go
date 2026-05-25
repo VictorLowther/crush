@@ -254,33 +254,27 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 
 				// Wait a short time to detect fast failures (blocked commands, syntax errors, etc.)
 				time.Sleep(1 * time.Second)
-				stdout, stderr, done, execErr := bgShell.GetOutput()
+				output, done, execErr := bgShell.GetOutput()
 
 				if done {
 					// Command failed or completed very quickly
 					bgManager.Remove(bgShell.ID)
 
-					interrupted := shell.IsInterrupt(execErr)
-					exitCode := shell.ExitCode(execErr)
-					if exitCode == 0 && !interrupted && execErr != nil {
-						return fantasy.ToolResponse{}, fmt.Errorf("[Job %s] error executing command: %w", bgShell.ID, execErr)
-					}
-
-					stdout = formatOutput(stdout, stderr, execErr)
+					output = formatOutput(output, execErr)
 
 					metadata := BashResponseMetadata{
 						StartTime:        startTime.UnixMilli(),
 						EndTime:          time.Now().UnixMilli(),
-						Output:           stdout,
+						Output:           output,
 						Description:      params.Description,
 						Background:       params.RunInBackground,
 						WorkingDirectory: bgShell.WorkingDir,
 					}
-					if stdout == "" {
+					if output == "" {
 						return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
 					}
-					stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
-					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
+					output += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
+					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(output), metadata), nil
 				}
 
 				// Still running after fast-failure check - return as background job
@@ -315,7 +309,7 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 			autoBackgroundThreshold := time.Duration(autoBackgroundAfter) * time.Second
 			timeout := time.After(autoBackgroundThreshold)
 
-			var stdout, stderr string
+			var output string
 			var done bool
 			var execErr error
 
@@ -323,12 +317,12 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 			for {
 				select {
 				case <-ticker.C:
-					stdout, stderr, done, execErr = bgShell.GetOutput()
+					output, done, execErr = bgShell.GetOutput()
 					if done {
 						break waitLoop
 					}
 				case <-timeout:
-					stdout, stderr, done, execErr = bgShell.GetOutput()
+					output, done, execErr = bgShell.GetOutput()
 					break waitLoop
 				case <-ctx.Done():
 					// Incoming context was cancelled before we moved to background
@@ -344,27 +338,21 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 				// Don't call Kill() as it cancels the context and corrupts the exit code
 				bgManager.Remove(bgShell.ID)
 
-				interrupted := shell.IsInterrupt(execErr)
-				exitCode := shell.ExitCode(execErr)
-				if exitCode == 0 && !interrupted && execErr != nil {
-					return fantasy.ToolResponse{}, fmt.Errorf("[Job %s] error executing command: %w", bgShell.ID, execErr)
-				}
-
-				stdout = formatOutput(stdout, stderr, execErr)
+				output = formatOutput(output, execErr)
 
 				metadata := BashResponseMetadata{
 					StartTime:        startTime.UnixMilli(),
 					EndTime:          time.Now().UnixMilli(),
-					Output:           stdout,
+					Output:           output,
 					Description:      params.Description,
 					Background:       params.RunInBackground,
 					WorkingDirectory: bgShell.WorkingDir,
 				}
-				if stdout == "" {
+				if output == "" {
 					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
 				}
-				stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
-				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
+				output += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
+				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(output), metadata), nil
 			}
 
 			// Still running - keep as background job
@@ -382,42 +370,31 @@ func NewBashTool(permissions permission.Service, workingDir string, attribution 
 	)
 }
 
-// formatOutput formats the output of a completed command with error handling
-func formatOutput(stdout, stderr string, execErr error) string {
+// formatOutput formats the output of a completed command, adding error
+// information and truncating if necessary.
+func formatOutput(output string, execErr error) string {
+	output = TruncateOutput(output)
+
+	if execErr == nil {
+		return output
+	}
+
 	interrupted := shell.IsInterrupt(execErr)
 	exitCode := shell.ExitCode(execErr)
 
-	stdout = truncateOutput(stdout)
-	stderr = truncateOutput(stderr)
-
-	errorMessage := stderr
-	if errorMessage == "" && execErr != nil {
-		errorMessage = execErr.Error()
-	}
-
+	errorMessage := execErr.Error()
 	if interrupted {
-		if errorMessage != "" {
-			errorMessage += "\n"
-		}
-		errorMessage += "Command was aborted before completion"
+		errorMessage += "\nCommand was aborted before completion"
 	} else if exitCode != 0 {
-		if errorMessage != "" {
-			errorMessage += "\n"
-		}
-		errorMessage += fmt.Sprintf("Exit code %d", exitCode)
+		errorMessage += fmt.Sprintf("\nExit code %d", exitCode)
 	}
 
-	hasBothOutputs := stdout != "" && stderr != ""
-
-	if hasBothOutputs {
-		stdout += "\n"
+	if output != "" {
+		output += "\n"
 	}
+	output += errorMessage
 
-	if errorMessage != "" {
-		stdout += "\n" + errorMessage
-	}
-
-	return stdout
+	return output
 }
 
 func TruncateOutput(content string) string {
@@ -431,10 +408,6 @@ func TruncateOutput(content string) string {
 
 	truncatedLinesCount := countLines(content[halfLength : len(content)-halfLength])
 	return fmt.Sprintf("%s\n\n... [%d lines truncated] ...\n\n%s", start, truncatedLinesCount, end)
-}
-
-func truncateOutput(content string) string {
-	return TruncateOutput(content)
 }
 
 func countLines(s string) int {

@@ -52,8 +52,7 @@ type BackgroundShell struct {
 	WorkingDir  string
 	ctx         context.Context
 	cancel      context.CancelFunc
-	stdout      *syncBuffer
-	stderr      *syncBuffer
+	output      *syncBuffer
 	done        chan struct{}
 	exitErr     error
 	completedAt atomic.Int64 // Unix timestamp when job completed (0 if still running)
@@ -109,8 +108,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 		Shell:       shell,
 		ctx:         shellCtx,
 		cancel:      cancel,
-		stdout:      &syncBuffer{},
-		stderr:      &syncBuffer{},
+		output:      &syncBuffer{},
 		done:        make(chan struct{}),
 	}
 
@@ -119,7 +117,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 	go func() {
 		defer close(bgShell.done)
 
-		err := shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		err := shell.ExecStream(shellCtx, command, bgShell.output, bgShell.output)
 
 		bgShell.exitErr = err
 		bgShell.completedAt.Store(time.Now().Unix())
@@ -211,12 +209,12 @@ func (m *BackgroundShellManager) KillAll(ctx context.Context) {
 }
 
 // GetOutput returns the current output of a background shell.
-func (bs *BackgroundShell) GetOutput() (stdout string, stderr string, done bool, err error) {
+func (bs *BackgroundShell) GetOutput() (output string, done bool, err error) {
 	select {
 	case <-bs.done:
-		return bs.stdout.String(), bs.stderr.String(), true, bs.exitErr
+		return bs.output.String(), true, bs.exitErr
 	default:
-		return bs.stdout.String(), bs.stderr.String(), false, nil
+		return bs.output.String(), false, nil
 	}
 }
 

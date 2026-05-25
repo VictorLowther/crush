@@ -49,14 +49,11 @@ func NewJobOutputTool() fantasy.AgentTool {
 				bgShell.WaitContext(ctx)
 			}
 
-			stdout, stderr, done, err := bgShell.GetOutput()
+			output, done, err := bgShell.GetOutput()
 
 			var outputParts []string
-			if stdout != "" {
-				outputParts = append(outputParts, stdout)
-			}
-			if stderr != "" {
-				outputParts = append(outputParts, stderr)
+			if output != "" {
+				outputParts = append(outputParts, output)
 			}
 
 			status := "running"
@@ -70,7 +67,7 @@ func NewJobOutputTool() fantasy.AgentTool {
 				}
 			}
 
-			output := strings.Join(outputParts, "\n")
+			output = strings.Join(outputParts, "\n")
 			output = TruncateOutput(output)
 
 			metadata := JobOutputResponseMetadata{

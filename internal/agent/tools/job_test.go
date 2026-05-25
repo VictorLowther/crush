@@ -26,12 +26,11 @@ func TestBackgroundShell_Integration(t *testing.T) {
 	bgShell.Wait()
 
 	// Check final output
-	stdout, stderr, done, err := bgShell.GetOutput()
+	output, done, err := bgShell.GetOutput()
 	require.NoError(t, err)
-	require.Contains(t, stdout, "hello background")
-	require.Contains(t, stdout, "done")
+	require.Contains(t, output, "hello background")
+	require.Contains(t, output, "done")
 	require.True(t, done)
-	require.Empty(t, stderr)
 
 	// Clean up
 	bgManager.Kill(bgShell.ID)
@@ -74,7 +73,7 @@ func TestBackgroundShell_MultipleOutputCalls(t *testing.T) {
 
 	// Check that we can call GetOutput multiple times while running
 	for range 5 {
-		_, _, done, _ := bgShell.GetOutput()
+		_, done, _ := bgShell.GetOutput()
 		if done {
 			break
 		}
@@ -85,15 +84,15 @@ func TestBackgroundShell_MultipleOutputCalls(t *testing.T) {
 	bgShell.Wait()
 
 	// Multiple calls after completion should return the same result
-	stdout1, _, done1, _ := bgShell.GetOutput()
+	output1, done1, _ := bgShell.GetOutput()
 	require.True(t, done1)
-	require.Contains(t, stdout1, "step 1")
-	require.Contains(t, stdout1, "step 2")
-	require.Contains(t, stdout1, "step 3")
+	require.Contains(t, output1, "step 1")
+	require.Contains(t, output1, "step 2")
+	require.Contains(t, output1, "step 3")
 
-	stdout2, _, done2, _ := bgShell.GetOutput()
+	output2, done2, _ := bgShell.GetOutput()
 	require.True(t, done2)
-	require.Equal(t, stdout1, stdout2, "Multiple GetOutput calls should return same result")
+	require.Equal(t, output1, output2, "Multiple GetOutput calls should return same result")
 }
 
 func TestBackgroundShell_EmptyOutput(t *testing.T) {
@@ -115,10 +114,9 @@ func TestBackgroundShell_EmptyOutput(t *testing.T) {
 	// Wait for completion
 	bgShell.Wait()
 
-	stdout, stderr, done, err := bgShell.GetOutput()
+	output, done, err := bgShell.GetOutput()
 	require.NoError(t, err)
-	require.Empty(t, stdout)
-	require.Empty(t, stderr)
+	require.Empty(t, output)
 	require.True(t, done)
 }
 
@@ -137,9 +135,9 @@ func TestBackgroundShell_ExitCode(t *testing.T) {
 	// Wait for completion
 	bgShell.Wait()
 
-	stdout, _, done, execErr := bgShell.GetOutput()
+	output, done, execErr := bgShell.GetOutput()
 	require.True(t, done)
-	require.Contains(t, stdout, "failing")
+	require.Contains(t, output, "failing")
 	require.Error(t, execErr)
 
 	exitCode := shell.ExitCode(execErr)
@@ -165,16 +163,15 @@ func TestBackgroundShell_WithBlockFuncs(t *testing.T) {
 	// Wait for completion
 	bgShell.Wait()
 
-	stdout, stderr, done, execErr := bgShell.GetOutput()
+	output, done, execErr := bgShell.GetOutput()
 	require.True(t, done)
 
-	// The command should have been blocked, check stderr or error
+	// The command should have been blocked, check output or error
 	if execErr != nil {
 		// Error might contain the message
 		require.Contains(t, execErr.Error(), "not allowed")
 	} else {
-		// Or it might be in stderr
-		output := stdout + stderr
+		// Or it might be in the output
 		require.Contains(t, output, "not allowed")
 	}
 }
@@ -194,11 +191,11 @@ func TestBackgroundShell_StdoutAndStderr(t *testing.T) {
 	// Wait for completion
 	bgShell.Wait()
 
-	stdout, stderr, done, err := bgShell.GetOutput()
+	output, done, err := bgShell.GetOutput()
 	require.NoError(t, err)
 	require.True(t, done)
-	require.Contains(t, stdout, "stdout message")
-	require.Contains(t, stderr, "stderr message")
+	require.Contains(t, output, "stdout message")
+	require.Contains(t, output, "stderr message")
 }
 
 func TestBackgroundShell_ConcurrentAccess(t *testing.T) {
@@ -224,7 +221,7 @@ func TestBackgroundShell_ConcurrentAccess(t *testing.T) {
 				case <-done:
 					return
 				default:
-					_, _, _, err := bgShell.GetOutput()
+					_, _, err := bgShell.GetOutput()
 					if err != nil {
 						errors <- err
 					}
@@ -298,11 +295,10 @@ func TestBackgroundShell_AutoBackground(t *testing.T) {
 		time.Sleep(5 * time.Second)
 
 		// Should be done by now
-		stdout, stderr, done, err := bgShell.GetOutput()
+		output, done, err := bgShell.GetOutput()
 		require.NoError(t, err)
 		require.True(t, done, "Quick command should be done")
-		require.Contains(t, stdout, "quick")
-		require.Empty(t, stderr)
+		require.Contains(t, output, "quick")
 
 		// Clean up
 		bgManager.Kill(bgShell.ID)
@@ -320,11 +316,10 @@ func TestBackgroundShell_AutoBackground(t *testing.T) {
 		time.Sleep(5 * time.Second)
 
 		// Should still be running
-		stdout, stderr, done, err := bgShell.GetOutput()
+		output, done, err := bgShell.GetOutput()
 		require.NoError(t, err)
 		require.False(t, done, "Long command should still be running")
-		require.Empty(t, stdout, "No output yet from sleep command")
-		require.Empty(t, stderr)
+		require.Empty(t, output, "No output yet from sleep command")
 
 		// Verify we can get the shell from manager
 		retrieved, ok := bgManager.Get(bgShell.ID)
