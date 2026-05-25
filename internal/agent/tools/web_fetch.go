@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 //go:embed web_fetch.md.tpl
@@ -52,7 +53,19 @@ func NewWebFetchTool(workingDir string, client *http.Client) fantasy.AgentTool {
 			var result strings.Builder
 
 			if hasLargeContent {
-				tempFile, err := os.CreateTemp(workingDir, "page-*.md")
+				sessionID := GetSessionFromContext(ctx)
+				var tempDir string
+				if sessionID != "" {
+					dir, err := session.EnsureSessionTempDir(sessionID)
+					if err == nil {
+						tempDir = dir
+					}
+				}
+				if tempDir == "" {
+					tempDir = workingDir
+				}
+
+				tempFile, err := os.CreateTemp(tempDir, "page-*.md")
 				if err != nil {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary file: %s", err)), nil
 				}

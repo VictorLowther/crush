@@ -2904,7 +2904,19 @@ type uiLayout struct {
 }
 
 func (m *UI) openEditor(value string) tea.Cmd {
-	tmpfile, err := os.CreateTemp("", "msg_*.md")
+	var tmpfile *os.File
+	var err error
+
+	// Use the per-session temp directory when available.
+	if m.session != nil && m.session.ID != "" {
+		dir, sessErr := session.EnsureSessionTempDir(m.session.ID)
+		if sessErr == nil {
+			tmpfile, err = os.CreateTemp(dir, "msg_*.md")
+		}
+	}
+	if tmpfile == nil {
+		tmpfile, err = os.CreateTemp("", "msg_*.md")
+	}
 	if err != nil {
 		return util.ReportError(err)
 	}

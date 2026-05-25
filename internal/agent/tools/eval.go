@@ -13,6 +13,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 const (
@@ -58,15 +59,13 @@ type EvalResponseMetadata struct {
 type evalKernelRegistry struct {
 	mu            sync.Mutex
 	kernels       map[string]*EvalKernel
-	dataDir       string
 	workingDir    string
 	getMaxTimeout func() time.Duration
 }
 
-func newEvalKernelRegistry(dataDir, workingDir string, getMaxTimeout func() time.Duration) *evalKernelRegistry {
+func newEvalKernelRegistry(workingDir string, getMaxTimeout func() time.Duration) *evalKernelRegistry {
 	return &evalKernelRegistry{
 		kernels:       make(map[string]*EvalKernel),
-		dataDir:       dataDir,
 		workingDir:    workingDir,
 		getMaxTimeout: getMaxTimeout,
 	}
@@ -78,7 +77,7 @@ func (r *evalKernelRegistry) get(sessionID string) (*EvalKernel, func()) {
 
 	kernel, ok := r.kernels[sessionID]
 	if !ok {
-		artifactDir := filepath.Join(r.dataDir, "eval_output", sessionID)
+		artifactDir := session.GetSessionTempDir(sessionID)
 		kernel = NewEvalKernelWithWorkingDir(sessionID, artifactDir, r.workingDir)
 		r.kernels[sessionID] = kernel
 	}
@@ -114,9 +113,7 @@ func resolveEvalTimeout(params *EvalParams, cfg config.ToolEval) time.Duration {
 }
 
 func NewEvalTool(workingDir string, cfg config.ToolEval) fantasy.AgentTool {
-	dataDir := os.TempDir() // artifacts live under /tmp/eval_output/<sessionId>/
-
-	registry := newEvalKernelRegistry(dataDir, workingDir, func() time.Duration {
+	registry := newEvalKernelRegistry(workingDir, func() time.Duration {
 		return cfg.GetMaxTimeout()
 	})
 
@@ -150,15 +147,18 @@ func NewEvalTool(workingDir string, cfg config.ToolEval) fantasy.AgentTool {
 			var artifactPath string
 
 			if len(consoleText) > consoleSoftLimit {
-				dir := filepath.Join(dataDir, "eval_output", sessionID)
-				os.MkdirAll(dir, 0o755)
-				name := fmt.Sprintf("console_%d.txt", time.Now().UnixNano())
-				artifactPath = filepath.Join(dir, name)
-				if err := os.WriteFile(artifactPath, []byte(consoleText), 0o644); err == nil {
-					tailStart := len(consoleText) - consoleInlineTail
-					consoleText = consoleText[tailStart:]
-					fmt.Fprintf(&output, "Console output (%s — truncated; full output at %s):\n\n%s",
-						formatBytes(len(result.ConsoleOutput)), artifactPath, consoleText)
+				tempDir, err := session.EnsureSessionTempDir(sessionID)
+				if err == nil {
+					name := fmt.Sprintf("eval_console_%d.txt", time.Now().UnixNano())
+					artifactPath = filepath.Join(tempDir, name)
+					if err := os.WriteFile(artifactPath, []byte(consoleText), 0o644); err == nil {
+						tailStart := len(consoleText) - consoleInlineTail
+						consoleText = consoleText[tailStart:]
+						fmt.Fprintf(&output, "Console output (%s — truncated; full output at %s):\n\n%s",
+							formatBytes(len(result.ConsoleOutput)), artifactPath, consoleText)
+					} else {
+						fmt.Fprintf(&output, "Console output:\n\n%s", result.ConsoleOutput)
+					}
 				} else {
 					fmt.Fprintf(&output, "Console output:\n\n%s", result.ConsoleOutput)
 				}

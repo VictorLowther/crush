@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -29,6 +31,39 @@ func HashID(id string) string {
 	h := xxh3.New()
 	h.WriteString(id)
 	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func TempDir() string {
+	if dir := os.Getenv("TMPDIR"); dir != "" {
+		return dir
+	}
+	if dir := os.Getenv("TEMP"); dir != "" {
+		return dir
+	}
+	if dir := os.Getenv("TMP"); dir != "" {
+		return dir
+	}
+	return "/tmp"
+}
+
+func GetSessionTempDir(sessionID string) string {
+	return filepath.Join(TempDir(), fmt.Sprintf("crush-%s", sessionID))
+}
+
+func EnsureSessionTempDir(sessionID string) (string, error) {
+	dir := GetSessionTempDir(sessionID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("creating session temp directory: %w", err)
+	}
+	return dir, nil
+}
+
+func DeleteSessionTempDir(sessionID string) error {
+	dir := GetSessionTempDir(sessionID)
+	if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("deleting session temp directory: %w", err)
+	}
+	return nil
 }
 
 type Todo struct {
@@ -162,7 +197,11 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	}
 
 	session := s.fromDBItem(dbSession)
+	// hint: Logic changed on both sides. Requires understanding intent of each change.
 	s.clearEstimatedUsageState(dbSession.ID)
+	if err := DeleteSessionTempDir(dbSession.ID); err != nil {
+		slog.Warn("Failed to clean up session temp directory", "session_id", dbSession.ID, "error", err)
+	}
 	s.Publish(pubsub.DeletedEvent, session)
 	event.SessionDeleted()
 	return nil
