@@ -689,6 +689,7 @@ func allToolNames() []string {
 		"edit",
 		"eval",
 		"multiedit",
+		"rm",
 		"lsp_diagnostics",
 		"lsp_references",
 		"lsp_restart",
