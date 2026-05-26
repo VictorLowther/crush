@@ -142,6 +142,9 @@ var bannedCommands = []string{
 	"pfctl",
 	"route",
 	"ufw",
+
+	// File operations (use dedicated tools instead)
+	"rm",
 }
 
 func bashDescription() string {
@@ -209,37 +212,38 @@ func NewBashTool(permissions permission.Service, workingDir string, cfg *config.
 			// bash commands that duplicate built-in tool behavior.
 			rawCommand := params.Command
 			f, parseErr := syntax.NewParser().Parse(strings.NewReader(rawCommand), "")
+			if parseErr != nil {
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("Invalid command %s: %v", params.Command, parseErr)), nil
+			}
 
 			var tips []string
-			if parseErr == nil {
-				result := runInterceptor(f, rawCommand, rules)
+			result := runInterceptor(f, rawCommand, rules)
 
-				// Apply cd prefix extraction: a leading `cd dir` in the command always takes
-				// precedence over any `working_dir` supplied by the model.
-				if result.NewWorkingDir != "" {
-					params.WorkingDir = result.NewWorkingDir
-				}
+			// Short-circuit if a tool interceptor rule matched.
+			if result.Intercepted != nil {
+				msg := fmt.Sprintf("Blocked: %s", result.Intercepted.Message)
+				return fantasy.NewTextErrorResponse(msg), nil
+			}
+			
+			// Apply cd prefix extraction: a leading `cd dir` in the command always takes
+			// precedence over any `working_dir` supplied by the model.
+			if result.NewWorkingDir != "" {
+				params.WorkingDir = result.NewWorkingDir
+			}
 
-				// Apply command rewrite (cd stripped + 2>&1 removed).
-				if result.RewrittenCmd != rawCommand {
-					params.Command = result.RewrittenCmd
-				}
+			// Apply command rewrite (cd stripped + 2>&1 removed).
+			if result.RewrittenCmd != rawCommand {
+				params.Command = result.RewrittenCmd
+			}
 
 			// Collect tips for appending to output.
 			if len(result.Tips) > 0 {
 				tips = append(tips, result.Tips...)
 			}
 			if len(result.Stripped) > 0 {
-				parsetips := fmt.Sprintf("Output already has stderr merged into stdout and is truncated to the last 100 lines; NEVER use patterns like `2>&1`, `| head`, or `| tail`.")
+				parsetips := fmt.Sprintf("Output already has stderr merged into stdout and is truncated to the last 100 lines; NEVER use patterns like `2>&1`.")
 				if !slices.Contains(tips, parsetips) {
 					tips = append(tips, parsetips)
-				}
-			}
-
-				// Short-circuit if a tool interceptor rule matched.
-				if result.Intercepted != nil {
-					msg := fmt.Sprintf("Blocked: %s", result.Intercepted.Message)
-					return fantasy.NewTextErrorResponse(msg), nil
 				}
 			}
 
@@ -511,4 +515,3 @@ func normalizeWorkingDir(path string) string {
 	}
 	return filepath.ToSlash(path)
 }
-

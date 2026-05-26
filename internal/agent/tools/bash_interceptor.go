@@ -23,11 +23,10 @@ type InterceptorResult struct {
 	RewrittenCmd  string   // re-serialized command after silent rewrites
 	Stripped      []string // descriptions of what was silently removed
 	Tips          []string // warnings about head/tail pipes
-	HeadTailPipe  bool     // true if a pipe to head/tail was detected
 	Intercepted   *InterceptedResult
 }
 
-var _regexpMu  sync.RWMutex
+var _regexpMu sync.RWMutex
 var _regexpCache = make(map[string]*regexp.Regexp)
 
 // mustCompileRegex compiles and caches a regex pattern in a thread-safe manner.
@@ -63,7 +62,6 @@ func defaultBashInterceptorRules() []config.BashInterceptorRule {
 		{Pattern: "^perl$", ArgPattern: "-[pn]*i", TargetTool: "edit", Message: "Use the `edit` tool for in-place file editing."},
 		{Pattern: "^awk$", ArgPattern: "-i\\s+inplace", TargetTool: "edit", Message: "Use the `edit` tool for in-place file editing."},
 		{Pattern: "^(echo|printf)$", TargetTool: "write", Message: "Use the `write` tool instead of echo/printf redirection.", HasRedirect: true},
-		{Pattern: "^rm$", MatchAny: true, TargetTool: "rm", Message: "Use the `rm` tool for removing files and directories."},
 	}
 }
 
@@ -93,7 +91,7 @@ type compiledRule struct {
 	targetTool  string
 	message     string
 	matchAny    bool // if true, skip argument checking entirely (always match)
-	hasRedirect bool  // if true, requires the command to have at least one redirect (e.g., > file)
+	hasRedirect bool // if true, requires the command to have at least one redirect (e.g., > file)
 }
 
 // newInterceptRules compiles rules for fast matching.
@@ -112,47 +110,64 @@ func newInterceptRules(rules []config.BashInterceptorRule) []*compiledRule {
 	return out
 }
 
-// runInterceptor executes all silent-rewrite and interception passes on the
-// parsed command AST. Returns a result describing what was found/rewritten.
+// runInterceptor executes a convergence loop of AST-based rewrite passes,
+// then checks tool interceptor rules against the converged command string.
+//
+// Each iteration of the rewrite loop follows parse → manipulate → serialize:
+//  1. Extract cd prefix (cd dir && cmd or cd dir; cmd).
+//  2. Remove trailing 2>&1 redirects from all statements.
+//  3. Strip trailing head/tail pipes from the AST.
+//
+// The loop terminates when a full iteration produces no changes. After the
+// loop, interceptor rules are checked against the final command string.
+// If head/tail pipes were stripped the result is blocked with an error.
 func runInterceptor(f *syntax.File, rawCmd string, rules []config.BashInterceptorRule) InterceptorResult {
 	result := InterceptorResult{RewrittenCmd: rawCmd}
+	headTail := false
+	for {
+		cmd := result.RewrittenCmd
+		f, _ = syntax.NewParser().Parse(strings.NewReader(cmd), "")
 
-	// 1. Extract cd prefix (cd dir && cmd or cd dir; cmd).
-	if dir, remaining := extractCDPrefix(f); dir != "" {
-		result.NewWorkingDir = dir
-		result.RewrittenCmd = remaining
-		result.Stripped = append(result.Stripped, fmt.Sprintf("cd %q prefix", dir))
-	}
-
-	// 2. Remove trailing 2>&1 from the (potentially rewritten) AST.
-	if result.RewrittenCmd != rawCmd {
-		rewritten, err := syntax.NewParser().Parse(strings.NewReader(result.RewrittenCmd), "")
-		if err == nil {
-			f = rewritten
+		// Pass 1 — extract cd prefix (working dir extraction).
+		if dir, remaining := extractCDPrefix(f); dir != "" {
+			result.NewWorkingDir = dir
+			result.RewrittenCmd = remaining
+			result.Stripped = append(result.Stripped, fmt.Sprintf("cd %q prefix", dir))
+			continue // re-parse after cd rewrite
 		}
+
+		// Pass 2 — remove trailing 2>&1 redirects.
+		if removeTrailingDupOut(f) {
+			var buf strings.Builder
+			syntax.NewPrinter().Print(&buf, f)
+			result.RewrittenCmd = strings.TrimSpace(buf.String())
+			result.Stripped = append(result.Stripped, "2>&1")
+			continue // re-parse after 2>&1 rewrite
+		}
+
+		// Pass 3 — strip trailing head/tail pipes.
+		if stripHeadTailPipe(f) {
+			headTail = true
+			var buf strings.Builder
+			syntax.NewPrinter().Print(&buf, f)
+			result.RewrittenCmd = strings.TrimSpace(buf.String())
+			continue // re-parse after head/tail rewrite
+		}
+		break // converged
 	}
 
-	if removeTrailingDupOut(f) {
-		var buf strings.Builder
-		syntax.NewPrinter().Print(&buf, f)
-		result.RewrittenCmd = strings.TrimSpace(buf.String())
-		result.Stripped = append(result.Stripped, "2>&1")
-	}
-
-	// Re-parse for remaining passes (after all rewrites).
-	if f2, err := syntax.NewParser().Parse(strings.NewReader(result.RewrittenCmd), ""); err == nil {
-		f = f2
-	}
-
-	// 3. Detect head/tail pipes (warning only, no rewrite).
-	if detectHeadTailPipe(f) {
-		result.HeadTailPipe = true
-		result.Tips = append(result.Tips, "Output is already truncated; `| head`/`| tail` only hides content. Do not use these patterns.")
-	}
-
-	// 4. Check tool interceptor rules (block+redirect if matched).
+	// Check tool interceptor rules against the converged command.
+	f, _ = syntax.NewParser().Parse(strings.NewReader(result.RewrittenCmd), "")
 	if len(rules) > 0 {
 		result.Intercepted = matchToolInterceptor(f, newInterceptRules(rules))
+	}
+
+	// Block if head/tail pipes were stripped (advisory tips alone are ignored by LLMs).
+	if headTail && result.Intercepted == nil {
+		result.Intercepted = &InterceptedResult{
+			Message:    "`|head` and `|tail` are not allowed.  Run this instead: " + result.RewrittenCmd,
+			TargetTool: BashToolName,
+		}
 	}
 
 	return result
@@ -256,18 +271,37 @@ func isStderrDup(r *syntax.Redirect) bool {
 	return r.Op == syntax.DplOut && r.N.Value == "2" && wordLitStr(r.Word) == "1"
 }
 
+// stripHeadTailPipe checks if the first statement is a pipe whose right side
+// (Y) ends with head or tail (using [pipeEndsHeadTail]). If so, it replaces
+// the statement's command with X.Cmd and returns true; otherwise false.
+func stripHeadTailPipe(f *syntax.File) bool {
+	if len(f.Stmts) == 0 {
+		return false
+	}
+	stmt := f.Stmts[0]
+	bc, ok := stmt.Cmd.(*syntax.BinaryCmd)
+	if !ok || (bc.Op != syntax.Pipe && bc.Op != syntax.PipeAll) {
+		return false
+	}
+	if pipeEndsHeadTail(bc.Y.Cmd) {
+		stmt.Cmd = bc.X.Cmd
+		return true
+	}
+	return false
+}
+
 // detectHeadTailPipe walks the AST and detects if any pipe chain ends with
-// head or tail. Returns true when detected.
-func detectHeadTailPipe(f *syntax.File) bool {
+// head or tail. Returns (matched, tipMessage).
+func detectHeadTailPipe(f *syntax.File) (bool, string) {
 	for _, stmt := range f.Stmts {
 		// Only detect head/tail at the end of pipe chains, not as standalone commands.
 		if _, ok := stmt.Cmd.(*syntax.BinaryCmd); ok {
 			if pipeEndsHeadTail(stmt.Cmd) {
-				return true
+				return true, "Output is already truncated; `| head`/`| tail` only hides content. Do not use these patterns."
 			}
 		}
 	}
-	return false
+	return false, ""
 }
 
 // pipeEndsHeadTail checks if a command node (or its rightmost component in
@@ -431,10 +465,8 @@ func findFirstMatch(c syntax.Command, hasRedirect bool, compiled []*compiledRule
 			return findFirstMatch(bc.X.Cmd, hasRedirect, compiled)
 
 		case syntax.AndStmt, syntax.OrStmt:
-			if match := findFirstMatch(bc.X.Cmd, hasRedirect, compiled); match != nil {
-				return match
-			}
-			return findFirstMatch(bc.Y.Cmd, hasRedirect, compiled)
+			// For &&/|| chains, only check the first (leftmost) command.
+			return findFirstMatch(bc.X.Cmd, hasRedirect, compiled)
 
 		default:
 			return nil

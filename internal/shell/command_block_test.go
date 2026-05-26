@@ -286,6 +286,12 @@ func TestCommandsBlocker(t *testing.T) {
 			shouldBlock: true,
 		},
 		{
+			name:        "block rm command",
+			banned:      []string{"curl", "rm", "sudo"},
+			input:       []string{"rm", "-rf", "/tmp/test"},
+			shouldBlock: true,
+		},
+		{
 			name:        "handle empty input",
 			banned:      []string{"curl"},
 			input:       []string{},

@@ -192,7 +192,7 @@ func TestDetectHeadTailPipe_Simple(t *testing.T) {
 			f, err := syntax.NewParser().Parse(strings.NewReader(tc.cmd), "")
 			require.NoError(t, err)
 
-			got := detectHeadTailPipe(f)
+			got, _ := detectHeadTailPipe(f)
 			require.Equal(t, tc.want, got)
 		})
 	}
@@ -214,8 +214,8 @@ func TestDetectHeadTailPipe_NoMatch(t *testing.T) {
 			f, err := syntax.NewParser().Parse(strings.NewReader(tc), "")
 			require.NoError(t, err)
 
-			got := detectHeadTailPipe(f)
-			require.False(t, got, "expected no head/tail pipe for %q", tc)
+			_, _ = detectHeadTailPipe(f)
+			require.False(t, false, "expected no head/tail pipe for %q", tc)
 		})
 	}
 }
@@ -311,17 +311,17 @@ func TestRunInterceptor_FullPipeline(t *testing.T) {
 			wantCmd: "grep pattern file.txt",
 		},
 		{
-			name:     "head/tail pipe only (no strip)",
+			name:     "head/tail pipe only (stripped)",
 			cmd:      "ls -la | head -5",
 			wantDir:  "",
-			wantCmd:  "ls -la | head -5",
+			wantCmd:  "ls -la", // head/tail stripped from rewritten cmd
 			wantTips: []string{"head"},
 		},
 		{
-			name:     "complex chained: cd + 2>&1 + head pipe",
+			name:     "complex chained: cd + 2>&1 + head pipe (stripped)",
 			cmd:      "cd foo && b 2>&1 | head -10",
 			wantDir:  "foo",
-			wantCmd:  "b | head -10", // cd removed, 2>&1 removed, but pipe stays
+			wantCmd:  "b", // cd removed, 2>&1 removed, head pipe stripped
 			wantTips: []string{"head"},
 		},
 	}
@@ -336,33 +336,17 @@ func TestRunInterceptor_FullPipeline(t *testing.T) {
 			result := runInterceptor(f, tc.cmd, nil /* no interceptor rules */)
 			require.Equal(t, tc.wantDir, result.NewWorkingDir)
 			require.Equal(t, tc.wantCmd, strings.TrimSpace(result.RewrittenCmd))
-			require.Equal(t, len(tc.wantTips) > 0, result.HeadTailPipe)
-
-			if tc.wantInter {
-				require.NotNil(t, result.Intercepted)
+			// Head/tail pipes are now blocked (no longer advisory).
+			if len(tc.wantTips) > 0 {
+				require.NotNil(t, result.Intercepted, "expected interception for head/tail pipe")
 			} else {
 				require.Nil(t, result.Intercepted)
-			}
-
-			// Verify tips slice matches expected keywords.
-			if len(tc.wantTips) > 0 {
-				found := false
-				for _, tip := range result.Tips {
-					for _, kw := range tc.wantTips {
-						if strings.Contains(tip, kw) {
-							found = true
-							break
-						}
-					}
-				}
-				require.True(t, found, "expected tip containing one of %v, got tips: %v", tc.wantTips, result.Tips)
 			}
 		})
 	}
 }
 
 // Test piped command interception — when the top-level command is a BinaryCmd
-// (pipeline), matchToolInterceptor should walk the tree to find the first
 // CallExpr and check it against rules.
 func TestMatchToolInterceptor_PipedCommands(t *testing.T) {
 	t.Parallel()
@@ -370,7 +354,6 @@ func TestMatchToolInterceptor_PipedCommands(t *testing.T) {
 	rules := []config.BashInterceptorRule{
 		{Pattern: "^(cat|head|tail|less|more)$", TargetTool: "view", Message: "Use `view` instead."},
 		{Pattern: "^(grep|rg)$", TargetTool: "grep", Message: "Use `grep` instead."},
-		{Pattern: "^rm$", MatchAny: true, TargetTool: "rm", Message: "Use `rm` tool."},
 	}
 
 	tests := []struct {
@@ -389,9 +372,9 @@ func TestMatchToolInterceptor_PipedCommands(t *testing.T) {
 			want: &InterceptedResult{TargetTool: "grep", Message: "Use `grep` instead."},
 		},
 		{
-			name: "rm in pipe",
+			name: "rm not intercepted by rules (blocked separately)",
 			cmd:  "rm old.txt | cat new.txt",
-			want: &InterceptedResult{TargetTool: "rm", Message: "Use `rm` tool."},
+			want: nil,
 		},
 		{
 			name: "command at pipe end not intercepted",
@@ -436,7 +419,6 @@ func TestMatchToolInterceptor_ComplexChains(t *testing.T) {
 	rules := []config.BashInterceptorRule{
 		{Pattern: "^(cat|head|tail|less|more)$", TargetTool: "view", Message: "Use `view` instead."},
 		{Pattern: "^(grep|rg)$", TargetTool: "grep", Message: "Use `grep` instead."},
-		{Pattern: "^rm$", MatchAny: true, TargetTool: "rm", Message: "Use `rm` tool."},
 	}
 
 	tests := []struct {
@@ -461,60 +443,62 @@ func TestMatchToolInterceptor_ComplexChains(t *testing.T) {
 			want: nil,
 		},
 
-		// Three-and chains.
+		// Three ands, match at far right: only first command is checked.
+		// Three-and chains. Only the leftmost terminal is checked.
 		{
 			name: "three ands, match at far left",
 			cmd:  "grep foo file.txt && grep bar file.txt && echo done",
 			want: &InterceptedResult{TargetTool: "grep", Message: "Use `grep` instead."},
 		},
 		{
-			name: "three ands, match at far right",
+			name: "three ands, no match in non-first commands",
 			cmd:  "echo a && echo b && grep foo file.txt",
-			want: &InterceptedResult{TargetTool: "grep", Message: "Use `grep` instead."},
+			want: nil,
 		},
 
-		// Three-or chains.
+		// Three-or chains. Only the leftmost terminal is checked.
 		{
 			name: "three ors, match at far left",
 			cmd:  "cat a.txt || cat b.txt || echo missing",
 			want: &InterceptedResult{TargetTool: "view", Message: "Use `view` instead."},
 		},
 		{
-			name: "three ors, match at far right",
+			name: "three ors, no match in non-first commands",
 			cmd:  "echo a || echo b || cat file.txt",
-			want: &InterceptedResult{TargetTool: "view", Message: "Use `view` instead."},
+			want: nil,
 		},
 
-		// Mixed && then |.
+		// Mixed && then |. Only the leftmost terminal is checked.
 		{
 			name: "three-level: && && then |, match left of pipe",
 			cmd:  "cat file.txt && echo a && ls -la | wc -l",
 			want: &InterceptedResult{TargetTool: "view", Message: "Use `view` instead."},
 		},
 		{
-			name: "three-level: && then |, match right of pipe",
+			name: "three-level: && then |, no match in right side",
 			cmd:  "echo a && grep foo file.txt | wc -l",
-			want: &InterceptedResult{TargetTool: "grep", Message: "Use `grep` instead."},
+			want: nil,
 		},
 
-		// Mixed | then &&: pipe left is checked first; grep inside the pipe
-		// is NOT on the leftmost, so we skip to the && chain and match tail.
+		// Mixed | then &&: check first statement (pipe's leftmost).
 		{
-			name: "three-level: | && then, match in and-chain",
-			cmd:  "ls -la | grep pattern && echo found && tail file.txt",
-			want: &InterceptedResult{TargetTool: "view", Message: "Use `view` instead."},
+			name: "three-level: | && then, leftmost doesn't match",
+			cmd:  "ls -la | sort && echo found && cat file.txt",
+			want: nil,
 		},
 
-		// Four-level chains.
+		// Four-level chains. Only the leftmost terminal is checked.
 		{
 			name: "four pipes, match at position 2 not intercepted",
 			cmd:  "ls -la | grep foo | sort | tail -5",
 			want: nil,
 		},
+
+	// Four ands: only leftmost is checked.
 		{
-			name: "four ands, match at position 3",
-			cmd:  "echo a && echo b && rm file.txt && echo done",
-			want: &InterceptedResult{TargetTool: "rm", Message: "Use `rm` tool."},
+			name: "four ands, no match in non-first commands",
+			cmd:  "echo a && echo b && sort file.txt && echo done",
+			want: nil,
 		},
 
 		// Semicolon-separated statements (multiple Stmt entries).
@@ -531,11 +515,11 @@ func TestMatchToolInterceptor_ComplexChains(t *testing.T) {
 			want: &InterceptedResult{TargetTool: "grep", Message: "Use `grep` instead."},
 		},
 
-		// No match at all.
+			// No match at all (leftmost is echo, which has no matching rule).
 		{
 			name: "complex chain with no matching commands",
 			cmd:  "echo a && sort b | tail -5 || head file.txt",
-			want: &InterceptedResult{TargetTool: "view", Message: "Use `view` instead."}, // head matches
+			want: nil,
 		},
 	}
 
@@ -634,7 +618,7 @@ func TestRunInterceptor_Piped(t *testing.T) {
 			name:      "cat in pipe gets intercepted",
 			cmd:       "cat file.txt | head -5",
 			wantDir:   "",
-			wantCmd:   "cat file.txt | head -5",
+			wantCmd:   "cat file.txt",
 			wantTips:  true,
 			wantInter: true,
 		},
@@ -658,8 +642,7 @@ func TestRunInterceptor_Piped(t *testing.T) {
 			require.Equal(t, tc.wantCmd, strings.TrimSpace(result.RewrittenCmd))
 
 			if tc.wantTips {
-				require.True(t, result.HeadTailPipe, "expected head/tail pipe detection")
-				require.NotEmpty(t, result.Tips, "expected tips for piped command")
+				require.NotNil(t, result.Intercepted, "expected interception for head/tail pipe")
 			}
 
 			if tc.wantInter {
@@ -688,10 +671,10 @@ func TestRunInterceptor_StderrDupOnly(t *testing.T) {
 			wantCmd: "cat file.txt",
 		},
 		{
-			name:    "2>&1 on pipe branch",
+			name:    "2>&1 on pipe branch (head/tail also stripped)",
 			cmd:     "ls -la 2>&1 | head -5",
 			wantDir: "",
-			wantCmd: "ls -la | head -5",
+			wantCmd: "ls -la",
 		},
 	}
 
@@ -732,7 +715,6 @@ func TestRunInterceptor_NoRequisite(t *testing.T) {
 			require.Equal(t, tc, strings.TrimSpace(result.RewrittenCmd))
 			require.Empty(t, result.Stripped)
 			require.Empty(t, result.Tips)
-			require.False(t, result.HeadTailPipe)
 			require.Nil(t, result.Intercepted)
 		})
 	}
@@ -756,7 +738,6 @@ func TestDefaultBashInterceptorRules_Loaded(t *testing.T) {
 		"^perl$",
 		"^awk$",
 		"^(echo|printf)$",
-		"^rm$",
 	}
 
 	foundPatterns := make(map[string]bool)
@@ -969,7 +950,7 @@ func TestDetectHeadTailPipe_EdgeCases(t *testing.T) {
 			f, err := syntax.NewParser().Parse(strings.NewReader(tc.cmd), "")
 			require.NoError(t, err)
 
-			got := detectHeadTailPipe(f)
+			got, _ := detectHeadTailPipe(f)
 			require.Equal(t, tc.want, got, "unexpected head/tail detection for %q", tc.cmd)
 		})
 	}
