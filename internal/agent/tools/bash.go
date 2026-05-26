@@ -68,8 +68,6 @@ var bashDescriptionTpl = template.Must(
 type bashDescriptionData struct {
 	BannedCommands string
 	MaxOutputBytes int
-	Attribution    config.Attribution
-	ModelID        string
 	RgAvailable    bool
 }
 
@@ -146,14 +144,12 @@ var bannedCommands = []string{
 	"ufw",
 }
 
-func bashDescription(attribution *config.Attribution, modelID string) string {
+func bashDescription() string {
 	bannedCommandsStr := strings.Join(bannedCommands, ", ")
 	var out bytes.Buffer
 	if err := bashDescriptionTpl.Execute(&out, bashDescriptionData{
 		BannedCommands: bannedCommandsStr,
 		MaxOutputBytes: MaxOutputBytes,
-		Attribution:    *attribution,
-		ModelID:        modelID,
 		RgAvailable:    getRg() != "",
 	}); err != nil {
 		// this should never happen.
@@ -194,7 +190,7 @@ func blockFuncs() []shell.BlockFunc {
 	}
 }
 
-func NewBashTool(permissions permission.Service, workingDir string, cfg *config.ConfigStore, modelID string) fantasy.AgentTool {
+func NewBashTool(permissions permission.Service, workingDir string, cfg *config.ConfigStore) fantasy.AgentTool {
 	var rules []config.BashInterceptorRule
 	if cfg != nil && cfg.Config() != nil {
 		rules = getInterceptorRules(cfg.Config(), cfg.Config().Tools.Bash.Interceptor.Enabled)
@@ -202,7 +198,7 @@ func NewBashTool(permissions permission.Service, workingDir string, cfg *config.
 
 	return fantasy.NewAgentTool(
 		BashToolName,
-		string(bashDescription(attributionFromCfg(cfg), modelID)),
+		string(bashDescription()),
 		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil
@@ -516,14 +512,3 @@ func normalizeWorkingDir(path string) string {
 	return filepath.ToSlash(path)
 }
 
-// attributionFromCfg extracts the Attribution from a ConfigStore, returning a safe
-// default if unavailable.
-func attributionFromCfg(cfg *config.ConfigStore) *config.Attribution {
-	if cfg == nil || cfg.Config() == nil {
-		return &config.Attribution{TrailerStyle: config.TrailerStyleNone}
-	}
-	if cfg.Config().Options == nil || cfg.Config().Options.Attribution == nil {
-		return &config.Attribution{TrailerStyle: config.TrailerStyleNone}
-	}
-	return cfg.Config().Options.Attribution
-}

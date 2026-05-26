@@ -146,7 +146,7 @@ func (m *recordingPermissionService) SubscribeNotifications(ctx context.Context)
 
 func newBashToolForTest(workingDir string) fantasy.AgentTool {
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	return NewBashTool(permissions, workingDir, nil, "test-model")
+	return NewBashTool(permissions, workingDir, nil)
 }
 
 func newBashToolWithRecordingPerms(workingDir string, allow bool) (fantasy.AgentTool, *recordingPermissionService) {
@@ -154,7 +154,7 @@ func newBashToolWithRecordingPerms(workingDir string, allow bool) (fantasy.Agent
 		Broker: pubsub.NewBroker[permission.PermissionRequest](),
 		allow:  allow,
 	}
-	return NewBashTool(perms, workingDir, nil, "test-model"), perms
+	return NewBashTool(perms, workingDir, nil), perms
 }
 
 func TestBashTool_ChainedCommandsRequirePermission(t *testing.T) {
