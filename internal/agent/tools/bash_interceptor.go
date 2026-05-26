@@ -54,11 +54,15 @@ func mustCompileRegex(pattern string) *regexp.Regexp {
 // shell patterns to Crush's dedicated tools.
 func defaultBashInterceptorRules() []config.BashInterceptorRule {
 	return []config.BashInterceptorRule{
+		{Pattern: "^cat$", TargetTool: "write", Message: "Use the `write` tool instead of cat redirection.", HasRedirect: true},
 		{Pattern: "^(cat|head|tail|less|more)$", TargetTool: "view", Message: "Use the `view` tool for reading files and directories."},
 		{Pattern: "^ls$", ArgPattern: "^[^-]", TargetTool: "ls", Message: "Use the `ls` tool for listing directory contents."},
 		{Pattern: "^(grep|rg|ripgrep|ag|ack)$", TargetTool: "grep", Message: "Use the `grep` tool for searching file contents."},
 		{Pattern: "^(find|fd)$", ArgPattern: "^-((name|iname|type|glob|follow))\\b", TargetTool: "glob", Message: "Use the `glob` tool for file pattern matching."},
-		{Pattern: "^sed$", ArgPattern: "^(-i|--in-place)$", TargetTool: "edit", Message: "Use the `edit` tool for in-place file editing."},
+		{Pattern: "^sed$", ArgPattern: "^(-i|--in-place)", TargetTool: "edit", Message: "Use the `edit` tool for in-place file editing."},
+		{Pattern: "^perl$", ArgPattern: "-[pn]*i", TargetTool: "edit", Message: "Use the `edit` tool for in-place file editing."},
+		{Pattern: "^awk$", ArgPattern: "-i\\s+inplace", TargetTool: "edit", Message: "Use the `edit` tool for in-place file editing."},
+		{Pattern: "^(echo|printf)$", TargetTool: "write", Message: "Use the `write` tool instead of echo/printf redirection.", HasRedirect: true},
 		{Pattern: "^rm$", MatchAny: true, TargetTool: "rm", Message: "Use the `rm` tool for removing files and directories."},
 	}
 }
@@ -84,11 +88,12 @@ func getInterceptorRules(cfg *config.Config, enabled bool) []config.BashIntercep
 
 // compiledRule holds a pre-compiled interceptor rule for fast matching.
 type compiledRule struct {
-	pattern    string
-	argRegex   *regexp.Regexp
-	targetTool string
-	message    string
-	matchAny   bool // if true, skip argument checking entirely (always match)
+	pattern     string
+	argRegex    *regexp.Regexp
+	targetTool  string
+	message     string
+	matchAny    bool // if true, skip argument checking entirely (always match)
+	hasRedirect bool  // if true, requires the command to have at least one redirect (e.g., > file)
 }
 
 // newInterceptRules compiles rules for fast matching.
@@ -98,7 +103,7 @@ func newInterceptRules(rules []config.BashInterceptorRule) []*compiledRule {
 		if r.Pattern == "" {
 			continue
 		}
-		cr := &compiledRule{pattern: r.Pattern, targetTool: r.TargetTool, message: r.Message, matchAny: r.MatchAny}
+		cr := &compiledRule{pattern: r.Pattern, targetTool: r.TargetTool, message: r.Message, matchAny: r.MatchAny, hasRedirect: r.HasRedirect}
 		if r.ArgPattern != "" {
 			cr.argRegex = mustCompileRegex(r.ArgPattern)
 		}
@@ -313,13 +318,15 @@ func matchToolInterceptor(f *syntax.File, compiled []*compiledRule) *Intercepted
 		return nil
 	}
 
-	callExpr, ok := f.Stmts[0].Cmd.(*syntax.CallExpr)
+	stmt := f.Stmts[0]
+	callExpr, ok := stmt.Cmd.(*syntax.CallExpr)
 	if !ok || len(callExpr.Args) == 0 {
 		// Not a simple command — walk the tree for pipelines/other structures.
 		return matchTree(f, compiled)
 	}
 
 	cmdName := wordLitStr(callExpr.Args[0])
+	hasRedirect := len(stmt.Redirs) > 0
 
 	for _, rule := range compiled {
 		if !ruleMatchName(rule.pattern, cmdName) {
@@ -334,13 +341,19 @@ func matchToolInterceptor(f *syntax.File, compiled []*compiledRule) *Intercepted
 			}
 		}
 
-		// If the rule has an arg pattern: match only when args exist and match.
+		// If the rule requires a redirect, check for one.
+		if rule.hasRedirect && !hasRedirect {
+			continue
+		}
+
+		// If the rule has an arg pattern: match only when args exist and the
+		// space-joined arg list matches.
 		if rule.argRegex != nil {
 			// No arguments → no match (rule requires specific args).
 			if len(callExpr.Args) < 2 {
 				continue
 			}
-			if !argMatchRegex(rule.argRegex, callExpr.Args[1]) {
+			if !argsMatchRegex(rule.argRegex, callExpr.Args[1:]) {
 				continue
 			}
 		}
@@ -365,7 +378,7 @@ func matchToolInterceptor(f *syntax.File, compiled []*compiledRule) *Intercepted
 func matchTree(f *syntax.File, compiled []*compiledRule) *InterceptedResult {
 	// For each top-level statement (separated by ;), check it.
 	for _, stmt := range f.Stmts {
-		if match := findFirstMatch(stmt.Cmd, compiled); match != nil {
+		if match := findFirstMatch(stmt.Cmd, len(stmt.Redirs) > 0, compiled); match != nil {
 			return match
 		}
 	}
@@ -375,7 +388,7 @@ func matchTree(f *syntax.File, compiled []*compiledRule) *InterceptedResult {
 // findFirstMatch recursively walks a command tree and returns the first match.
 // For pipelines (|), it follows Y (right side) to find the executing command,
 // but for chains (&&/||) it follows X (left side) first.
-func findFirstMatch(c syntax.Command, compiled []*compiledRule) *InterceptedResult {
+func findFirstMatch(c syntax.Command, hasRedirect bool, compiled []*compiledRule) *InterceptedResult {
 	if c == nil {
 		return nil
 	}
@@ -398,7 +411,7 @@ func findFirstMatch(c syntax.Command, compiled []*compiledRule) *InterceptedResu
 					if len(call.Args) < 2 {
 						continue
 					}
-					if !argMatchRegex(rule.argRegex, call.Args[1]) {
+					if !argsMatchRegex(rule.argRegex, call.Args[1:]) {
 						continue
 					}
 				}
@@ -415,18 +428,13 @@ func findFirstMatch(c syntax.Command, compiled []*compiledRule) *InterceptedResu
 	if bc, ok := c.(*syntax.BinaryCmd); ok {
 		switch bc.Op {
 		case syntax.Pipe, syntax.PipeAll:
-			// Pipes: only check the leftmost command. The right side is just a
-			// consumer of stdout (e.g., "git status | grep x" → the user ran
-			// git, not grep), so intercepting downstream commands would break
-			// legitimate piped usage patterns.
-			return findFirstMatch(bc.X.Cmd, compiled)
+			return findFirstMatch(bc.X.Cmd, hasRedirect, compiled)
 
 		case syntax.AndStmt, syntax.OrStmt:
-			// &&/|| chains: X runs first → check it first.
-			if match := findFirstMatch(bc.X.Cmd, compiled); match != nil {
+			if match := findFirstMatch(bc.X.Cmd, hasRedirect, compiled); match != nil {
 				return match
 			}
-			return findFirstMatch(bc.Y.Cmd, compiled)
+			return findFirstMatch(bc.Y.Cmd, hasRedirect, compiled)
 
 		default:
 			return nil
@@ -457,12 +465,15 @@ func ruleMatchName(pattern, cmdName string) bool {
 }
 
 // argMatchRegex checks if a Word argument matches a precompiled regex.
-func argMatchRegex(re *regexp.Regexp, w *syntax.Word) bool {
-	lit := wordLitStr(w)
-	if lit == "" {
-		return false
+func argsMatchRegex(re *regexp.Regexp, words []*syntax.Word) bool {
+	args := make([]string, 0, len(words))
+	for _, w := range words {
+		lit := wordLitStr(w)
+		if lit != "" {
+			args = append(args, lit)
+		}
 	}
-	return re.MatchString(lit)
+	return len(args) > 0 && re.MatchString(strings.Join(args, " "))
 }
 
 // walkStmts visits every statement in the AST tree, including those nested

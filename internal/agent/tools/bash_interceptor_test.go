@@ -747,11 +747,15 @@ func TestDefaultBashInterceptorRules_Loaded(t *testing.T) {
 
 	// Verify all default rules are present.
 	expectedPatterns := []string{
+		"^cat$",
 		"^(cat|head|tail|less|more)$",
 		"^ls$",
 		"^(grep|rg|ripgrep|ag|ack)$",
 		"^(find|fd)$",
 		"^sed$",
+		"^perl$",
+		"^awk$",
+		"^(echo|printf)$",
 		"^rm$",
 	}
 
@@ -785,6 +789,52 @@ func TestDefaultBashInterceptorRules_Loaded(t *testing.T) {
 	got := matchToolInterceptor(f, newInterceptRules(interceptorRules))
 	require.NotNil(t, got, "default rules should intercept cat")
 	require.Equal(t, "view", got.TargetTool)
+}
+
+// TestDefaultBashInterceptorRules_Matching verifies each default rule matches
+// its intended commands and does not match unrelated ones.
+func TestDefaultBashInterceptorRules_Matching(t *testing.T) {
+	t.Parallel()
+
+	rules := defaultBashInterceptorRules()
+	compiled := newInterceptRules(rules)
+
+	tests := []struct {
+		name string
+		cmd  string
+		want string // target tool name, empty means no interception
+	}{
+		// perl -i rules
+		{name: "perl -i match", cmd: `perl -i -pe 's/a/b/' file.txt`, want: "edit"},
+		{name: "perl -pi match", cmd: `perl -pi file.txt`, want: "edit"},
+		{name: "perl without -i no match", cmd: `perl script.pl`, want: ""},
+
+		// awk -i inplace rules
+		{name: "awk -i inplace match", cmd: `awk -i inplace '{print}' file.txt`, want: "edit"},
+
+		// echo/printf with redirect rules
+		{name: "echo redirect match", cmd: `echo "hello" > file.txt`, want: "write"},
+		{name: "printf redirect match", cmd: `printf "%s\n" foo > out.txt`, want: "write"},
+		{name: "echo without redirect no match", cmd: `echo hello`, want: ""},
+
+		// cat with redirect
+		{name: "cat with redirect", cmd: `cat file.txt > copy.txt`, want: "write"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f, err := syntax.NewParser().Parse(strings.NewReader(tt.cmd), "")
+			require.NoError(t, err)
+			got := matchToolInterceptor(f, compiled)
+			if tt.want == "" {
+				require.Nil(t, got, "expected no interception for %q", tt.cmd)
+			} else {
+				require.NotNil(t, got, "expected interception for %q", tt.cmd)
+				require.Equal(t, tt.want, got.TargetTool)
+			}
+		})
+	}
 }
 
 // Test that getInterceptorRules returns nil when disabled.

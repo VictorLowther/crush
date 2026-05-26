@@ -53,6 +53,7 @@ func BuildPayload(eventName, sessionID, cwd, toolName, toolInputJSON string) []b
 func BuildEnv(eventName, toolName, sessionID, cwd, projectDir, toolInputJSON string) []string {
 	env := os.Environ()
 	env = append(env, shell.CrushEnvMarkers()...)
+	env = append(env, shell.NonInteractiveEnv()...)
 	env = append(
 		env,
 		fmt.Sprintf("CRUSH_EVENT=%s", eventName),

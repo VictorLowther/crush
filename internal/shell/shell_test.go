@@ -98,6 +98,73 @@ func TestRunContinuity(t *testing.T) {
 	}
 }
 
+func assertNonInteractiveEnv(t *testing.T, expected map[string]string) {
+	t.Helper()
+	env := NonInteractiveEnv()
+	found := make(map[string]string)
+	for _, kv := range env {
+		parts := strings.SplitN(kv, "=", 2)
+		if len(parts) == 2 {
+			found[parts[0]] = parts[1]
+		}
+	}
+	for key, want := range expected {
+			if got, ok := found[key]; !ok || got != want {
+				t.Errorf("%s: expected %q, got %q", key, want, found[key])
+			}
+	}
+}
+
+func TestNonInteractiveEnv(t *testing.T) {
+	t.Parallel()
+
+	assertNonInteractiveEnv(t, map[string]string{
+		"PAGER":                 "cat",
+		"GIT_PAGER":             "cat",
+		"TERM":                  "dumb",
+		"NO_COLOR":              "1",
+		"EDITOR":                "true",
+		"GIT_TERMINAL_PROMPT":   "0",
+		"DEBIAN_FRONTEND":       "noninteractive",
+		"CI":                    "1",
+		"PYTHONUNBUFFERED":      "1",
+		"GPG_TTY":               "not a tty",
+		"SSH_ASKPASS":           "/usr/bin/false",
+		"VISUAL":                "true",
+		"GIT_EDITOR":            "true",
+		"MANPAGER":              "cat",
+		"AWS_PAGER":             "",
+		"npm_config_yes":        "true",
+		"CARGO_TERM_PROGRESS_WHEN": "never",
+	})
+}
+
+func TestShellIncludesNonInteractiveEnv(t *testing.T) {
+	t.Parallel()
+
+	shell := NewShell(&Options{WorkingDir: t.TempDir()})
+	currentEnv, _, err := shell.Exec(t.Context(), "printenv")
+	if err != nil {
+		t.Skip("printenv not available")
+	}
+	lines := strings.Split(currentEnv, "\n")
+	found := make(map[string]string)
+	for _, line := range lines {
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) == 2 {
+			found[parts[0]] = parts[1]
+		}
+	}
+
+	assertNonInteractiveEnv(t, map[string]string{
+		"PAGER":             "cat",
+		"TERM":              "dumb",
+		"NO_COLOR":          "1",
+		"EDITOR":            "true",
+		"GIT_TERMINAL_PROMPT": "0",
+	})
+}
+
 func TestCrossPlatformExecution(t *testing.T) {
 	shell := NewShell(&Options{WorkingDir: "."})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

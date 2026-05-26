@@ -542,6 +542,10 @@ type BashInterceptorRule struct {
 	// MatchAny, if true, skips argument checking and matches the command
 	// regardless of arguments (e.g., for "rm" → redirect even with flags).
 	MatchAny bool `json:"match_any,omitempty"`
+	// HasRedirect, if true, requires the command to have at least one redirect
+	// (e.g., "echo hello > file.txt") for the rule to match. This is useful
+	// for catching echo/printf redirection patterns that should use the write tool.
+	HasRedirect bool `json:"has_redirect,omitempty"`
 }
 
 // BashConfig holds configuration for the bash tool.
