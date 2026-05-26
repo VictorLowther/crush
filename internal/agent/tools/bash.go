@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 type BashParams struct {
@@ -192,13 +194,57 @@ func blockFuncs() []shell.BlockFunc {
 	}
 }
 
-func NewBashTool(permissions permission.Service, workingDir string, attribution *config.Attribution, modelID string) fantasy.AgentTool {
+func NewBashTool(permissions permission.Service, workingDir string, cfg *config.ConfigStore, modelID string) fantasy.AgentTool {
+	var rules []config.BashInterceptorRule
+	if cfg != nil && cfg.Config() != nil {
+		rules = getInterceptorRules(cfg.Config(), cfg.Config().Tools.Bash.Interceptor.Enabled)
+	}
+
 	return fantasy.NewAgentTool(
 		BashToolName,
-		string(bashDescription(attribution, modelID)),
+		string(bashDescription(attributionFromCfg(cfg), modelID)),
 		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil
+			}
+
+			// Run the bash interceptor: silently extract cd prefixes, strip redundant
+			// 2>&1 redirections, detect head/tail pipes, and optionally intercept
+			// bash commands that duplicate built-in tool behavior.
+			rawCommand := params.Command
+			f, parseErr := syntax.NewParser().Parse(strings.NewReader(rawCommand), "")
+
+			var tips []string
+			if parseErr == nil {
+				result := runInterceptor(f, rawCommand, rules)
+
+				// Apply cd prefix extraction: a leading `cd dir` in the command always takes
+				// precedence over any `working_dir` supplied by the model.
+				if result.NewWorkingDir != "" {
+					params.WorkingDir = result.NewWorkingDir
+				}
+
+				// Apply command rewrite (cd stripped + 2>&1 removed).
+				if result.RewrittenCmd != rawCommand {
+					params.Command = result.RewrittenCmd
+				}
+
+			// Collect tips for appending to output.
+			if len(result.Tips) > 0 {
+				tips = append(tips, result.Tips...)
+			}
+			if len(result.Stripped) > 0 {
+				parsetips := fmt.Sprintf("Output already has stderr merged into stdout and is truncated to the last 100 lines; NEVER use patterns like `2>&1`, `| head`, or `| tail`.")
+				if !slices.Contains(tips, parsetips) {
+					tips = append(tips, parsetips)
+				}
+			}
+
+				// Short-circuit if a tool interceptor rule matched.
+				if result.Intercepted != nil {
+					msg := fmt.Sprintf("Blocked: %s", result.Intercepted.Message)
+					return fantasy.NewTextErrorResponse(msg), nil
+				}
 			}
 
 			// Determine working directory
@@ -468,4 +514,16 @@ func normalizeWorkingDir(path string) string {
 		path = strings.ReplaceAll(path, fsext.WindowsWorkingDirDrive(), "")
 	}
 	return filepath.ToSlash(path)
+}
+
+// attributionFromCfg extracts the Attribution from a ConfigStore, returning a safe
+// default if unavailable.
+func attributionFromCfg(cfg *config.ConfigStore) *config.Attribution {
+	if cfg == nil || cfg.Config() == nil {
+		return &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+	}
+	if cfg.Config().Options == nil || cfg.Config().Options.Attribution == nil {
+		return &config.Attribution{TrailerStyle: config.TrailerStyleNone}
+	}
+	return cfg.Config().Options.Attribution
 }

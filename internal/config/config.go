@@ -518,9 +518,44 @@ type Agent struct {
 }
 
 type Tools struct {
-	Ls   ToolLs   `json:"ls,omitzero"`
-	Grep ToolGrep `json:"grep,omitzero"`
-	Eval ToolEval `json:"eval,omitzero"`
+	Ls          ToolLs            `json:"ls,omitzero"`
+	Grep        ToolGrep          `json:"grep,omitzero"`
+	Eval        ToolEval          `json:"eval,omitzero"`
+	Bash        BashConfig        `json:"bash,omitzero"`
+}
+
+// BashInterceptorRule defines a rule that redirects a bash command pattern to a
+// Crush built-in tool. When the interceptor is enabled, commands matching any
+// rule are blocked and redirected with a helpful message.
+type BashInterceptorRule struct {
+	// Pattern is a regex matched against the first word of the command.
+	Pattern string `json:"pattern" jsonschema:"required,description=Regex pattern matched against the command name (first word)"`
+	// ArgPattern is an optional regex matched against the first argument
+	// after the command name (e.g., for "sed -i" → Pattern="^sed$", ArgPattern="-i").
+	ArgPattern string `json:"arg_pattern,omitempty" jsonschema:"description=Regex pattern matched against the first argument after command name"`
+	// TargetTool is the name of the Crush tool to recommend.
+	TargetTool string `json:"target_tool" jsonschema:"required,description=The Crush tool name to recommend instead"`
+	// Message is shown to the LLM explaining why bash was blocked.
+	Message string `json:"message" jsonschema:"required,description=Message explaining why the bash command was blocked and what tool to use"`
+	// Disabled controls whether this specific rule is inactive. Default false (enabled).
+	Disabled bool `json:"disabled,omitempty"`
+	// MatchAny, if true, skips argument checking and matches the command
+	// regardless of arguments (e.g., for "rm" → redirect even with flags).
+	MatchAny bool `json:"match_any,omitempty"`
+}
+
+// BashConfig holds configuration for the bash tool.
+type BashConfig struct {
+	// Interceptor controls command interception and redirection to built-in tools.
+	Interceptor BashInterceptorConfig `json:"interceptor,omitzero"`
+}
+
+// BashInterceptorConfig controls the bash command interceptor.
+type BashInterceptorConfig struct {
+	// Enabled controls whether the interceptor is active. Default false.
+	Enabled bool `json:"enabled,omitempty" jsonschema:"description=Enable command interception and redirection to built-in tools,default=false"`
+	// Rules are custom interceptor rules. If nil or empty, the default set is used.
+	Rules []BashInterceptorRule `json:"rules,omitempty" jsonschema:"description=Custom bash interceptor rules; omit to use defaults"`
 }
 
 type ToolLs struct {

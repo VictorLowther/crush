@@ -9,6 +9,12 @@ Use forward slashes for paths: "ls C:/foo/bar" not "ls C:\foo\bar".
 Common shell builtins and core utils available on Windows.
 </cross_platform>
 
+<critical>
+- NEVER use Linux coreutils (`cat`, `head`, `tail`, `less`, `more`, `ls`) when a dedicated tool suffices — ALWAYS prefer `view`, `ls`, `grep`.
+- NEVER pipe through `| head -n N` or `| tail -n N` — output is already truncated to the last 100 lines (max {{ .MaxOutputBytes }} bytes).
+- NEVER redirect with `2>&1` — stdout and stderr are already merged.
+</critical>
+
 <execution_steps>
 1. Directory Verification: If creating directories/files, use LS tool to verify parent exists
 2. Security Check: Banned commands ({{ .BannedCommands }}) return error - explain to user. Safe read-only commands execute without prompts
@@ -28,6 +34,7 @@ Common shell builtins and core utils available on Windows.
 
 <usage_notes>
 - Command required, working_dir optional (defaults to current directory)
+- A leading `cd dir && cmd` in the command is automatically rewritten: `dir` is used as `working_dir` and `cmd` runs in the new directory.
 - IMPORTANT: Use Grep/Glob/Agent tools instead of 'find'/'grep'. Use View/LS tools instead of 'cat'/'head'/'tail'/'ls'
 - Chain with ';' or '&&', avoid newlines except in quoted strings
 - Each command runs in independent shell (no state persistence between calls)
