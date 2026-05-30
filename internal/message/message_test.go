@@ -37,12 +37,13 @@ func (s *slowUpdateQuerier) UpdateMessage(ctx context.Context, arg db.UpdateMess
 // ID to attach messages to.
 func newTestService(t *testing.T, opts ...ServiceOption) (Service, string) {
 	t.Helper()
-	conn, err := db.Connect(t.Context(), t.TempDir())
+	tmpDir := t.TempDir()
+	conn, err := db.Connect(t.Context(), tmpDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, tmpDir)
 	sess, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
@@ -485,12 +486,13 @@ func TestUpdate_ZeroDebounceFlushesEveryUpdate(t *testing.T) {
 func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.Connect(t.Context(), t.TempDir())
+	tmpDir := t.TempDir()
+	conn, err := db.Connect(t.Context(), tmpDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, tmpDir)
 	sess, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
@@ -549,12 +551,13 @@ func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 func TestFlushAll_WaitsForInFlightWrite(t *testing.T) {
 	t.Parallel()
 
-	conn, err := db.Connect(t.Context(), t.TempDir())
+	tmpDir := t.TempDir()
+	conn, err := db.Connect(t.Context(), tmpDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
 	q := db.New(conn)
-	sessions := session.NewService(q, conn)
+	sessions := session.NewService(q, conn, tmpDir)
 	sess, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
@@ -642,12 +645,13 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			conn, err := db.Connect(t.Context(), t.TempDir())
+			tmpDir := t.TempDir()
+			conn, err := db.Connect(t.Context(), tmpDir)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = conn.Close() })
 
 			q := db.New(conn)
-			sessions := session.NewService(q, conn)
+			sessions := session.NewService(q, conn, tmpDir)
 			sess, err := sessions.Create(t.Context(), "test")
 			require.NoError(t, err)
 

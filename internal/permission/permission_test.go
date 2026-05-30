@@ -13,6 +13,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMain(m *testing.M) {
+	session.SetTempDirManager(session.NewTestTempDirManager(os.TempDir()))
+	os.Exit(m.Run())
+}
+
 func TestPermissionService_AllowedCommands(t *testing.T) {
 	tests := []struct {
 		name         string

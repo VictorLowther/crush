@@ -126,7 +126,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, *sessionServices, func()
 
 	queries := db.New(conn)
 	svc := &sessionServices{
-		sessions: session.NewService(queries, conn),
+		sessions: session.NewService(queries, conn, dataDir),
 		messages: message.NewService(queries),
 		cfg:      cfg,
 	}

@@ -33,33 +33,58 @@ func HashID(id string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-func TempDir() string {
-	if dir := os.Getenv("TMPDIR"); dir != "" {
-		return dir
-	}
-	if dir := os.Getenv("TEMP"); dir != "" {
-		return dir
-	}
-	if dir := os.Getenv("TMP"); dir != "" {
-		return dir
-	}
-	return "/tmp"
+// sessionTD is the package-level temp directory manager. It is set by
+// NewService so that all callers can use the package-level functions without
+// a service reference. In tests it may be nil (in which case functions panic).
+var sessionTD *tempDirManager
+
+// SetTempDirManager overrides the default singleton for testing.
+func SetTempDirManager(td *tempDirManager) { sessionTD = td }
+
+type tempDirManager struct {
+	mu         sync.Mutex
+	dataDir    string
+	sessionDirs map[string]string // cached paths
 }
 
-func GetSessionTempDir(sessionID string) string {
-	return filepath.Join(TempDir(), fmt.Sprintf("crush-%s", sessionID))
+func newTempDirManager(dataDir string) *tempDirManager {
+	return &tempDirManager{
+		dataDir:     dataDir,
+		sessionDirs: make(map[string]string),
+	}
 }
 
-func EnsureSessionTempDir(sessionID string) (string, error) {
-	dir := GetSessionTempDir(sessionID)
+func (m *tempDirManager) getDir(sessionID string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	path := filepath.Join(m.dataDir, "sessions", fmt.Sprintf("crush-%s", sessionID))
+	m.sessionDirs[sessionID] = path
+	return path
+}
+
+func (m *tempDirManager) GetSessionTempDir(sessionID string) string {
+	if sessionTD == nil {
+		panic("session temp dir manager not initialized (call NewService first)")
+	}
+	sessionTD.mu.Lock()
+	if path, ok := sessionTD.sessionDirs[sessionID]; ok {
+		sessionTD.mu.Unlock()
+		return path
+	}
+	sessionTD.mu.Unlock()
+	return sessionTD.getDir(sessionID)
+}
+
+func (m *tempDirManager) EnsureSessionTempDir(sessionID string) (string, error) {
+	dir := m.GetSessionTempDir(sessionID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("creating session temp directory: %w", err)
 	}
 	return dir, nil
 }
 
-func IsSessionTempPath(sessionID, path string) bool {
-	sessDir := GetSessionTempDir(sessionID)
+func (m *tempDirManager) IsSessionTempPath(sessionID, path string) bool {
+	sessDir := m.GetSessionTempDir(sessionID)
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return false
@@ -75,13 +100,22 @@ func IsSessionTempPath(sessionID, path string) bool {
 	return !strings.HasPrefix(rel, "..")
 }
 
-func DeleteSessionTempDir(sessionID string) error {
-	dir := GetSessionTempDir(sessionID)
+func (m *tempDirManager) DeleteSessionTempDir(sessionID string) error {
+	dir := m.GetSessionTempDir(sessionID)
 	if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("deleting session temp directory: %w", err)
 	}
 	return nil
 }
+
+// Package-level forwarders to the singleton manager.
+func GetSessionTempDir(sessionID string) string        { return sessionTD.GetSessionTempDir(sessionID) }
+func EnsureSessionTempDir(sessionID string) (string, error) { return sessionTD.EnsureSessionTempDir(sessionID) }
+func IsSessionTempPath(sessionID, path string) bool    { return sessionTD.IsSessionTempPath(sessionID, path) }
+func DeleteSessionTempDir(sessionID string) error      { return sessionTD.DeleteSessionTempDir(sessionID) }
+
+// NewTestTempDirManager creates a temp dir manager for tests.
+func NewTestTempDirManager(dataDir string) *tempDirManager { return newTempDirManager(dataDir) }
 
 type Todo struct {
 	Content    string     `json:"content"`
@@ -216,7 +250,7 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	session := s.fromDBItem(dbSession)
 	// hint: Logic changed on both sides. Requires understanding intent of each change.
 	s.clearEstimatedUsageState(dbSession.ID)
-	if err := DeleteSessionTempDir(dbSession.ID); err != nil {
+	if err := sessionTD.DeleteSessionTempDir(dbSession.ID); err != nil {
 		slog.Warn("Failed to clean up session temp directory", "session_id", dbSession.ID, "error", err)
 	}
 	s.Publish(pubsub.DeletedEvent, session)
@@ -374,7 +408,8 @@ func unmarshalTodos(data string) ([]Todo, error) {
 	return todos, nil
 }
 
-func NewService(q *db.Queries, conn *sql.DB) Service {
+func NewService(q *db.Queries, conn *sql.DB, dataDir string) Service {
+	sessionTD = newTempDirManager(dataDir)
 	broker := pubsub.NewBroker[Session]()
 	return &service{
 		Broker:         broker,
