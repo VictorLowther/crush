@@ -274,19 +274,21 @@ func TestEvalKernel_Spillover(t *testing.T) {
 	kernel := NewEvalKernel("spillover-test", dir)
 	ctx := context.Background()
 
-	// Generate a large console output (exceeds soft limit).
-	var lines strings.Builder
+	// Generate a large console output (exceeds default tail lines).
+	var code strings.Builder
 	for i := 0; i < 5000; i++ {
-		lines.WriteString("console.log('")
-		lines.WriteString(strings.Repeat("x", 20))
-		lines.WriteString("');\n")
+		code.WriteString("console.log('")
+		code.WriteString(strings.Repeat("x", 20))
+		code.WriteString("');\n")
 	}
 
-	result := kernel.Run(ctx, lines.String(), 10*time.Second, false)
+	result := kernel.Run(ctx, code.String(), 10*time.Second, false)
 	require.Empty(t, result.Error)
 
-	// Console output should be large.
-	require.Greater(t, len(result.ConsoleOutput), consoleSoftLimit)
+	// Console output should be truncated to tail (default 100 lines, 30KB).
+	require.Greater(t, len(result.ConsoleOutput), 0)
+	require.NotEmpty(t, result.TruncationNotice)
+	require.Contains(t, result.TruncationNotice, "Showing lines")
 }
 
 func TestEvalKernel_ContextCancellation(t *testing.T) {
@@ -300,4 +302,69 @@ func TestEvalKernel_ContextCancellation(t *testing.T) {
 
 	result := kernel.Run(ctx, `for (var i = 0; ; i++);`, 300*time.Second, false)
 	require.Contains(t, result.Error, "cancelled")
+}
+
+func TestEvalKernel_FileBasedLog(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	kernel := NewEvalKernel("filetest", dir)
+	ctx := context.Background()
+
+	result := kernel.Run(ctx, `console.log("one"); console.log("two"); 42`, 10*time.Second, false)
+	require.Empty(t, result.Error)
+	require.Contains(t, result.ConsoleOutput, "one")
+	require.Contains(t, result.ConsoleOutput, "two")
+	require.Equal(t, "42", result.ReturnValue)
+	require.NotEmpty(t, result.ArtifactPath)
+
+	// Verify the file actually exists on disk.
+	content, err := os.ReadFile(result.ArtifactPath)
+	require.NoError(t, err)
+	require.Contains(t, string(content), "one")
+	require.Contains(t, string(content), "two")
+}
+
+func TestEvalKernel_StatePersistenceAcrossCalls(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	kernel := NewEvalKernel("persist-test", dir)
+	ctx := context.Background()
+
+	// First call produces console output.
+	result := kernel.Run(ctx, `console.log("first"); 1`, 10*time.Second, false)
+	require.Empty(t, result.Error)
+
+	// Second call appends to same file (no reset).
+	result = kernel.Run(ctx, `console.log("second"); 2`, 10*time.Second, false)
+	require.Empty(t, result.Error)
+
+	// Re-read the file to verify both logs are present.
+	content, err := os.ReadFile(result.ArtifactPath)
+	require.NoError(t, err)
+	require.Contains(t, string(content), "first")
+	require.Contains(t, string(content), "second")
+}
+
+func TestEvalKernel_ResetClearsFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	kernel := NewEvalKernel("reset-test", dir)
+	ctx := context.Background()
+
+	// First call.
+	result := kernel.Run(ctx, `console.log("before"); 1`, 10*time.Second, false)
+	require.Empty(t, result.Error)
+
+	// Reset call.
+	result = kernel.Run(ctx, `console.log("after"); 2`, 10*time.Second, true)
+	require.Empty(t, result.Error)
+
+	// Only "after" should be in the file.
+	content, err := os.ReadFile(result.ArtifactPath)
+	require.NoError(t, err)
+	require.NotContains(t, string(content), "before")
+	require.Contains(t, string(content), "after")
 }

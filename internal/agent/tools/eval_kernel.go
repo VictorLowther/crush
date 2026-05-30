@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/grafana/sobek"
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 // exportString converts a sobek value to a Go string, returning false for null/undefined.
@@ -44,77 +44,13 @@ func toInt(v any) (int, bool) {
 	}
 }
 
-// evalOutputSink buffers console.log output in-memory up to softLimit,
-// then spills to an artifact file so excess output doesn't bloat context.
-type evalOutputSink struct {
-	buf       bytes.Buffer
-	file      *os.File
-	softLimit int
-	spilled   bool
-}
-
-func newEvalOutputSink(limit int) *evalOutputSink {
-	return &evalOutputSink{softLimit: limit}
-}
-
-// initFile creates the spillover artifact file. Must be called before write if
-// the caller knows it will exceed softLimit. Returns the absolute path or an error.
-func (s *evalOutputSink) initFile(dir, prefix string) (string, error) {
-	name := fmt.Sprintf("%s_%d.txt", prefix, time.Now().UnixNano())
-	path := filepath.Join(dir, name)
-	f, err := os.Create(path)
-	if err != nil {
-		return "", err
-	}
-	s.file = f
-	s.spilled = true
-	return path, nil
-}
-
-// write appends text to the sink, spilling to disk if needed.
-func (s *evalOutputSink) write(text string) error {
-	if s.spilled {
-		_, err := s.file.WriteString(text)
-		return err
-	}
-	if s.buf.Len()+len(text) > s.softLimit {
-		// spill threshold reached — flush buffer, but we need a file path first.
-		// The kernel handles the initFile call; here we just defer to post-spill writes.
-	}
-	_, err := s.buf.WriteString(text)
-	return err
-}
-
-// closeFile closes the artifact file if one was opened.
-func (s *evalOutputSink) closeFile() {
-	if s.file != nil {
-		s.file.Close()
-		s.file = nil
-	}
-}
-
-// result returns the inline output text and the artifact file path (if spilled).
-func (s *evalOutputSink) result() (string, string) {
-	// Combine buffered content (before spill or if never spilled).
-	all := s.buf.String()
-	if s.spilled && s.file != nil {
-		// Close to get final size.
-		path := s.file.Name()
-		s.closeFile()
-		info, err := os.Stat(path)
-		if err == nil && info.Size() > 0 {
-			return all, path
-		}
-	}
-	return all, ""
-}
-
 // evalResult holds the outcome of a single eval execution.
 type evalResult struct {
-	ConsoleOutput string // console.log output (truncated if spilled)
-	ArtifactPath  string // spillover file path, empty if none
-	ReturnValue   string // last expression result
-	Error         string // runtime or syntax error text, empty on success
+	ConsoleOutput    string // console.log output (truncated to tail only)
+	TruncationNotice string // appended notice, empty if not truncated
+	ArtifactPath     string // console output file path (if any console output written)
+	ReturnValue      string // last expression result
+	Error            string // runtime or syntax error text, empty on success
 }
 
 // EvalKernel manages a per-session sobek.Runtime for stateful JavaScript evaluation.
@@ -124,6 +60,8 @@ type EvalKernel struct {
 	sessID      string
 	artifactDir string
 	workingDir  string
+	consoleFile *os.File
+	totalLines  int
 }
 
 // NewEvalKernel creates a kernel for the given session. artifactDir is where
@@ -145,11 +83,6 @@ func NewEvalKernelWithWorkingDir(sessionID, artifactDir, workingDir string) *Eva
 	}
 }
 
-// reset creates a fresh VM, clearing all prior state.
-func (k *EvalKernel) reset() {
-	k.vm = k.newVM()
-}
-
 // ensureVM lazily initializes the sobek.Runtime and injects helpers.
 func (k *EvalKernel) ensureVM() {
 	if k.vm == nil {
@@ -166,9 +99,6 @@ func (k *EvalKernel) newVM() *sobek.Runtime {
 
 // injectHelpers adds console, print, read, and env to the global scope.
 func (k *EvalKernel) injectHelpers(vm *sobek.Runtime) {
-	// Capture a slice for console output.
-	var logs []string
-
 	log := func(args ...sobek.Value) sobek.Value {
 		parts := make([]string, 0, len(args))
 		for _, a := range args {
@@ -178,7 +108,7 @@ func (k *EvalKernel) injectHelpers(vm *sobek.Runtime) {
 				parts = append(parts, fmt.Sprintf("%v", a.Export()))
 			}
 		}
-		logs = append(logs, strings.Join(parts, " "))
+		k.consoleFile.WriteString(strings.Join(parts, " ") + "\n")
 		return sobek.Undefined()
 	}
 
@@ -264,22 +194,46 @@ func (k *EvalKernel) injectHelpers(vm *sobek.Runtime) {
 		return vm.ToValue(val)
 	}
 	vm.Set("env", env)
-
-	// Store logs slice on the VM as a Go-side reference for retrieval.
-	vm.Set("__logs__", &logs)
 }
 
-// Run executes JavaScript code with a timeout, returning the result.
-func (k *EvalKernel) Run(ctx context.Context, code string, timeout time.Duration, doReset bool) evalResult {
-	k.mu.Lock()
+// resetFile ensures a fresh console file is open for the next evaluation.
+// On non-reset: keeps previous content (append mode).
+// On reset: deletes the old file, creating a clean one.
+func (k *EvalKernel) resetFile(isReset bool) {
+	// Close the previous console file.
+	if k.consoleFile != nil {
+		k.consoleFile.Close()
+		k.consoleFile = nil
+	}
 
+	if dir, err := session.EnsureSessionTempDir(k.sessID); err == nil {
+		name := fmt.Sprintf("eval-console-%s.txt", k.sessID)
+		path := filepath.Join(dir, name)
+
+		if isReset {
+			// Delete previous file for a clean slate.
+			os.Remove(path)
+		}
+		// Open (or create) the file in append mode.
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err == nil {
+			k.consoleFile = f
+		}
+	}
+}
+func (k *EvalKernel) Run(ctx context.Context, code string, timeout time.Duration, doReset bool) evalResult {
+	// Always ensure file is open and current.
+	k.resetFile(doReset)
+
+	k.mu.Lock()
 	if doReset {
-		k.reset()
+		k.vm = k.newVM()
 	} else {
 		k.ensureVM()
 	}
 
 	vm := k.vm
+	consoleFile := k.consoleFile
 	k.mu.Unlock() // release lock before blocking on JS execution.
 
 	// Set up interrupt-based timeout.
@@ -319,13 +273,14 @@ func (k *EvalKernel) Run(ctx context.Context, code string, timeout time.Duration
 		}
 	}
 
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	// Read console output from the file (no close — keeps appending across calls).
+	content, _ := os.ReadFile(consoleFile.Name())
+	totalLines := strings.Count(string(content), "\n") + 1
 
-	// Capture console output from __logs__.
-	var logs []string
-	vm.ExportTo(vm.Get("__logs__"), &logs)
-	consoleOutput := strings.Join(logs, "\n")
+	// Format console output with truncation.
+	consoleOutput, truncationNotice := truncateToTail(
+		string(content), consoleFile.Name(), totalLines, 0, "",
+	)
 
 	// Format return value.
 	var returnValue string
@@ -343,9 +298,16 @@ func (k *EvalKernel) Run(ctx context.Context, code string, timeout time.Duration
 		}
 	}
 
+	var artifactPath string
+	if consoleFile != nil {
+		artifactPath = consoleFile.Name()
+	}
+
 	return evalResult{
-		ConsoleOutput: consoleOutput,
-		ReturnValue:   returnValue,
+		ConsoleOutput:    consoleOutput,
+		TruncationNotice: truncationNotice,
+		ArtifactPath:     artifactPath,
+		ReturnValue:      returnValue,
 	}
 }
 

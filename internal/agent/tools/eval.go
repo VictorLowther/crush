@@ -5,8 +5,6 @@ import (
 	_ "embed"
 	"fmt"
 	"html/template"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +18,6 @@ const (
 	EvalToolName       = "eval"
 	defaultEvalTimeout = 60 * time.Second
 	minEvalTimeout     = 1 * time.Second
-	consoleSoftLimit   = 64 * 1024 // 64KB before spillover
-	consoleInlineTail  = 4096      // bytes to show inline after spillover
 )
 
 //go:embed eval.md.tpl
@@ -51,8 +47,9 @@ type EvalParams struct {
 }
 
 type EvalResponseMetadata struct {
-	ConsoleBytes int    `json:"console_bytes"`
-	ArtifactPath string `json:"artifact_path,omitempty"`
+	ConsoleBytes       int    `json:"console_bytes"`
+	ArtifactPath       string `json:"artifact_path,omitempty"`
+	TruncationNotice   string `json:"truncation_notice,omitempty"`
 }
 
 // evalKernelRegistry manages per-session EvalKernels.
@@ -144,26 +141,13 @@ func NewEvalTool(workingDir string, cfg config.ToolEval) fantasy.AgentTool {
 
 			// Handle console spillover if output exceeds soft limit.
 			consoleText := result.ConsoleOutput
-			var artifactPath string
+			var notice string
 
-			if len(consoleText) > consoleSoftLimit {
-				tempDir, err := session.EnsureSessionTempDir(sessionID)
-				if err == nil {
-					name := fmt.Sprintf("eval_console_%d.txt", time.Now().UnixNano())
-					artifactPath = filepath.Join(tempDir, name)
-					if err := os.WriteFile(artifactPath, []byte(consoleText), 0o644); err == nil {
-						tailStart := len(consoleText) - consoleInlineTail
-						consoleText = consoleText[tailStart:]
-						fmt.Fprintf(&output, "Console output (%s — truncated; full output at %s):\n\n%s",
-							formatBytes(len(result.ConsoleOutput)), artifactPath, consoleText)
-					} else {
-						fmt.Fprintf(&output, "Console output:\n\n%s", result.ConsoleOutput)
-					}
-				} else {
-					fmt.Fprintf(&output, "Console output:\n\n%s", result.ConsoleOutput)
-				}
-			} else if consoleText != "" {
+			if consoleText != "" {
 				fmt.Fprintf(&output, "Console output:\n\n%s", consoleText)
+			}
+			if result.TruncationNotice != "" {
+				notice = result.TruncationNotice
 			}
 
 			if result.ReturnValue != "" {
@@ -177,25 +161,15 @@ func NewEvalTool(workingDir string, cfg config.ToolEval) fantasy.AgentTool {
 
 			resp := fantasy.NewTextResponse(output.String())
 
-			if artifactPath != "" || consoleText != "" {
-				return fantasy.WithResponseMetadata(resp, EvalResponseMetadata{
-					ConsoleBytes: len(result.ConsoleOutput),
-					ArtifactPath: artifactPath,
-				}), nil
+			if notice != "" {
+				resp = fantasy.WithResponseMetadata(resp, EvalResponseMetadata{
+					ConsoleBytes:  len(consoleText),
+					ArtifactPath:  result.ArtifactPath,
+					TruncationNotice: notice,
+				})
 			}
 
 			return resp, nil
 		},
 	)
-}
-
-func formatBytes(n int) string {
-	switch {
-	case n >= 1024*1024:
-		return fmt.Sprintf("%.1fMB", float64(n)/(1024*1024))
-	case n >= 1024:
-		return fmt.Sprintf("%.1fKB", float64(n)/1024)
-	default:
-		return fmt.Sprintf("%dB", n)
-	}
 }
