@@ -4,15 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	session.SetTempDirManager(session.NewTestTempDirManager(os.TempDir()))
+	os.Exit(m.Run())
+}
 
 type mockBashPermissionService struct {
 	*pubsub.Broker[permission.PermissionRequest]
